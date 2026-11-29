@@ -12,6 +12,8 @@ here (`.github/changelog-notes.sh`).
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-11-29
+
 ### Added
 
 - **CLAP** format, beside VST3, AU and the standalone application (CLAP id
@@ -23,7 +25,7 @@ here (`.github/changelog-notes.sh`).
   what the server plays, every edit (blocks, lane order, config bank,
   presets) reaches the server, and a quantised config recall lands on the
   server's bar or pattern.
-- The window shows the exact build: `0.3.0` on a release, `0.3.0-3-gabc1234`
+- The window shows the exact build: `0.2.1` on a release, `0.2.1-3-gabc1234`
   for a build made three commits after it.
 
 ### Changed
@@ -51,7 +53,7 @@ here (`.github/changelog-notes.sh`).
 
 ### Fixed
 
-- A long version (a development build's `0.3.0-3-gabc1234`) is no longer cut
+- A long version (a development build's `0.2.1-3-gabc1234`) is no longer cut
   in the top bar.
 
 ## [0.2.0] - 2026-08-22
@@ -67,7 +69,8 @@ here (`.github/changelog-notes.sh`).
 Releases up to 0.2.0 predate this file: their notes are on the
 [releases page](https://github.com/odoare/Mango/releases).
 
-[Unreleased]: https://github.com/odoare/Mango/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/odoare/Mango/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/odoare/Mango/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/odoare/Mango/compare/v0.1.3...v0.2.0
 [0.1.3]: https://github.com/odoare/Mango/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/odoare/Mango/compare/v0.1.1...v0.1.2
