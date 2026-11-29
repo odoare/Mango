@@ -51,6 +51,9 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include <FxmeTools/net/TelemetryRegistry.h>
+#include <array>
+#include <string>
 #include <unordered_map>
 #include "EffectBase.h"
 #include "EffectTypes.h"
@@ -166,12 +169,35 @@ public:
                   juce::AudioBuffer<float>* aux2 = nullptr);
 
     // ---- GUI polling (atomics published from the audio thread) ---------------
+    //
+    // In an FxmeNet mirror (the copy in the DAW, never processed) nothing
+    // writes these atomics: every getter reads the server's value from the
+    // telemetry instead (setMirrorTelemetry), so the editor needs no change.
 
-    double guiPlayheadStep (int laneIndex) const { return guiStep[(size_t) laneIndex].load(); }
-    int    guiActiveBlock (int laneIndex) const  { return guiActive[(size_t) laneIndex].load(); }
+    double guiPlayheadStep (int laneIndex) const
+    {
+        if (const auto* t = mirror.load())
+            return t->scalar (netNames().step[(size_t) laneIndex]);
+        return guiStep[(size_t) laneIndex].load();
+    }
+    int guiActiveBlock (int laneIndex) const
+    {
+        if (const auto* t = mirror.load())
+            return (int) std::lround (t->scalar (netNames().block[(size_t) laneIndex]));
+        return guiActive[(size_t) laneIndex].load();
+    }
     MidiNoteState guiMidiNotes() const
     {
         MidiNoteState s;
+        if (const auto* t = mirror.load())
+        {
+            s.last      = t->scalar (NetNames::midiLast);
+            s.heldCount = juce::jlimit (0, MidiNoteState::kMaxVoices,
+                                        (int) std::lround (t->scalar (NetNames::midiCount)));
+            for (int i = 0; i < s.heldCount; ++i)
+                s.held[i] = t->scalar (netNames().held[(size_t) i]);
+            return s;
+        }
         s.last      = pubLast.load();
         s.heldCount = juce::jlimit (0, MidiNoteState::kMaxVoices, pubHeldCount.load());
         for (int i = 0; i < s.heldCount; ++i)
@@ -179,13 +205,61 @@ public:
         return s;
     }
 
-    double guiBpm() const                        { return publishedBpm.load(); }
+    double guiBpm() const
+    {
+        if (const auto* t = mirror.load())
+            return t->scalar (NetNames::bpm);
+        return publishedBpm.load();
+    }
 
     /** Counters bumped every time the timeline crosses a bar / pattern
         boundary. The message thread polls them to land a quantised config
-        recall on a musical boundary (see MangoAudioProcessor). */
-    uint32_t barWrapCount() const     { return barWraps.load(); }
-    uint32_t patternWrapCount() const { return patternWraps.load(); }
+        recall on a musical boundary (see MangoAudioProcessor). In a mirror
+        they are the server's, so its recall lands on the same boundary. */
+    uint32_t barWrapCount() const
+    {
+        if (const auto* t = mirror.load())
+            return (uint32_t) std::lround (t->scalar (NetNames::bars));
+        return barWraps.load();
+    }
+    uint32_t patternWrapCount() const
+    {
+        if (const auto* t = mirror.load())
+            return (uint32_t) std::lround (t->scalar (NetNames::patterns));
+        return patternWraps.load();
+    }
+
+    // ---- FxmeNet ---------------------------------------------------------------
+
+    /** The telemetry channel names of the values above (the processor
+        registers them; the mirror reads them). Stable across versions: a
+        mirror skips names it does not know. */
+    struct NetNames
+    {
+        static constexpr const char* midiLast  = "midiLast";
+        static constexpr const char* midiCount = "midiCount";
+        static constexpr const char* bpm       = "bpm";
+        static constexpr const char* bars      = "bars";
+        static constexpr const char* patterns  = "patterns";
+        std::array<std::string, numLanes> step, block;
+        std::array<std::string, MidiNoteState::kMaxVoices> held;
+
+        NetNames()
+        {
+            for (int i = 0; i < numLanes; ++i)
+            {
+                step[(size_t) i]  = "step" + std::to_string (i);
+                block[(size_t) i] = "block" + std::to_string (i);
+            }
+            for (int i = 0; i < MidiNoteState::kMaxVoices; ++i)
+                held[(size_t) i] = "held" + std::to_string (i);
+        }
+    };
+    static const NetNames& netNames() { static const NetNames names; return names; }
+
+    /** Set in an FxmeNet mirror (the GUI getters then read this registry),
+        nullptr elsewhere. Message thread. */
+    void setMirrorTelemetry (const fxme::net::TelemetryRegistry* t) noexcept { mirror.store (t); }
 
 private:
     static constexpr int kChunk = 32;
@@ -270,6 +344,8 @@ private:
     std::atomic<double> publishedBpm { 120.0 };
 
     std::atomic<uint32_t> barWraps { 0 }, patternWraps { 0 };
+
+    std::atomic<const fxme::net::TelemetryRegistry*> mirror { nullptr };   // FxmeNet mirror only
     int64_t lastBarIndex = 0, lastPatternIndex = 0;
     double  beatsPerBar = 4.0;
 

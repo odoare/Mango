@@ -19,6 +19,7 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include <FxmeTools/net/NetBridge.h>   // FxmeNet
 #include "Dsp/MangoEngine.h"
 
 //==============================================================================
@@ -31,6 +32,9 @@ class MangoAudioProcessor : public juce::AudioProcessor,
 public:
     MangoAudioProcessor();
     ~MangoAudioProcessor() override;
+
+    // FxmeNet: the server and the client find the bridge through the VST3 component.
+    juce::VST3ClientExtensions* getVST3ClientExtensions() override { return &net; }
 
     //==============================================================================
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
@@ -190,6 +194,7 @@ private:
     juce::ValueTree bankTree();
     juce::ValueTree configTree (int slot) const;
     void applyConfig (int slot);
+    void applyConfigNow (const juce::ValueTree& cfg, int slot);
     void armRecall (int slot);
     void requestConfigRecallSelectorOnly (int slot);
     juce::uint64 configSignature (bool includeParams) const;
@@ -213,6 +218,46 @@ private:
     juce::ValueTree undoTree;                // ...and its previous contents
     juce::uint64 signatureAtApply = 0;
     bool signatureIncludesParams = false;
+
+    // ---- FxmeNet (FxmeTools doc/fxmenet-howto.md) -------------------------------
+    //
+    // Under FxmeNet the DSP runs on a server and this copy, in the DAW, is a
+    // mirror: it shows the editor and never processes. What the editor reads
+    // from the engine comes back as telemetry (MangoEngine's GUI getters read
+    // it in a mirror); what the editor edits outside parameters (lanes,
+    // blocks, view, config bank) is state, which FxmeNet copies to the server
+    // when notifyStateChanged() says so.
+    //
+    // The blocks are edited in many places (the editor, and fxme::
+    // SequencerRubber dragging, resizing and adding them on its own), so the
+    // mirror does not report each edit: it polls a cheap signature of the
+    // edited state (editSignature) at 10 Hz and reports when it moved. Bank
+    // edits are reported where they happen. Changes the server makes by
+    // itself from the same parameters (a config recall, a grid change) and a
+    // state handed over by the host are absorbed without a report
+    // (absorbEdits), or the mirror would send the server back what it has.
+
+    /** Hash of what the editor edits that is neither a parameter nor the
+        config bank: lane order, every block (range and text), view state. */
+    juce::uint64 editSignature() const;
+    void pollEditsForNet();
+
+    /** Runs `change` (one the server makes itself) in a mirror without
+        reporting it, unless an edit was already pending. */
+    template <typename Change>
+    void absorbEdits (Change&& change)
+    {
+        const bool clean = ! net.isMirror() || editSignature() == lastEditSignature;
+        change();
+        if (net.isMirror() && clean)
+            lastEditSignature = editSignature();
+    }
+
+    juce::uint64 lastEditSignature = 0;
+    bool reportNextRecall = false;   // a "revert to stored": no parameter tells the server
+
+    fxme::net::NetBridge net;   // after what it registers (the meters)
+    juce::TimedCallback netPoll { [this] { pollEditsForNet(); } };   // mirror only
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MangoAudioProcessor)
 };

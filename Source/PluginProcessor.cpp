@@ -58,7 +58,41 @@ MangoAudioProcessor::MangoAudioProcessor()
         noteConfigApplied (activeConfig());
 
         sendChangeMessage();         // editor: reload everything
+
+        // FxmeNet: a preset loaded in the mirror's editor goes to the server.
+        net.notifyStateChanged();
+        lastEditSignature = editSignature();
     };
+
+    // FxmeNet: everything the editor reads from the processor that is not a
+    // parameter. Names are stable: a mirror skips the ones it does not know.
+    static constexpr const char* tapNames[kNumMeterTaps] = { "in", "out", "aux1", "aux2" };
+    for (int t = 0; t < kNumMeterTaps; ++t)
+    {
+        net.telemetry().addMeter (std::string (tapNames[t]) + "L", meters[(size_t) t][0]);
+        net.telemetry().addMeter (std::string (tapNames[t]) + "R", meters[(size_t) t][1]);
+    }
+
+    using Names = mng::MangoEngine::NetNames;
+    const auto& names = mng::MangoEngine::netNames();
+    for (int i = 0; i < numLanes; ++i)
+    {
+        net.telemetry().addScalar (names.step[(size_t) i],  [this, i] { return (float) engine.guiPlayheadStep (i); });
+        net.telemetry().addScalar (names.block[(size_t) i], [this, i] { return (float) engine.guiActiveBlock (i); });
+    }
+    net.telemetry().addScalar (Names::midiLast,  [this] { return engine.guiMidiNotes().last; });
+    net.telemetry().addScalar (Names::midiCount, [this] { return (float) engine.guiMidiNotes().heldCount; });
+    for (int i = 0; i < MidiNoteState::kMaxVoices; ++i)
+        net.telemetry().addScalar (names.held[(size_t) i], [this, i]
+        {
+            const auto m = engine.guiMidiNotes();
+            return i < m.heldCount ? m.held[i] : 0.0f;
+        });
+    net.telemetry().addScalar (Names::bpm,      [this] { return (float) engine.guiBpm(); });
+    // Exact as floats up to 2^24 boundaries; a quantised recall in the
+    // mirror waits for the server's (timerCallback).
+    net.telemetry().addScalar (Names::bars,     [this] { return (float) engine.barWrapCount(); });
+    net.telemetry().addScalar (Names::patterns, [this] { return (float) engine.patternWrapCount(); });
 }
 
 MangoAudioProcessor::~MangoAudioProcessor()
@@ -94,6 +128,20 @@ void MangoAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 
     silence.setSize (1, juce::jmax (1, samplesPerBlock));
     silence.clear();
+
+    // FxmeNet: the role is set before prepareToPlay, and prepared again when
+    // it changes (FxmeNet's local fallback turns a mirror into a local copy).
+    if (net.isMirror())
+    {
+        engine.setMirrorTelemetry (&net.telemetry());
+        lastEditSignature = editSignature();
+        netPoll.startTimerHz (10);
+    }
+    else
+    {
+        engine.setMirrorTelemetry (nullptr);
+        netPoll.stopTimer();
+    }
 }
 
 void MangoAudioProcessor::releaseResources()
@@ -273,7 +321,7 @@ void MangoAudioProcessor::parameterChanged (const juce::String& id, float newVal
 
 void MangoAudioProcessor::handleAsyncUpdate()
 {
-    applyGridFromParameters();
+    absorbEdits ([this] { applyGridFromParameters(); });   // the server applies it too
     sendChangeMessage();    // let the editor repaint the grids
 
     const int slot = pendingRecall.exchange (-1);
@@ -525,6 +573,7 @@ void MangoAudioProcessor::storeConfig (int slot, bool includeParams)
 
     noteConfigApplied (slot);
     sendChangeMessage();
+    net.notifyStateChanged();   // FxmeNet: the bank is state
 }
 
 bool MangoAudioProcessor::configIncludeParams() const
@@ -539,6 +588,7 @@ void MangoAudioProcessor::setConfigIncludeParams (bool shouldInclude)
 {
     bankTree().setProperty ("includeParams", shouldInclude, nullptr);
     sendChangeMessage();
+    net.notifyStateChanged();   // FxmeNet: the bank is state
 }
 
 void MangoAudioProcessor::clearConfig (int slot)
@@ -551,6 +601,7 @@ void MangoAudioProcessor::clearConfig (int slot)
     undoTree = cfg.createCopy();
     bankTree().removeChild (cfg, nullptr);
     sendChangeMessage();
+    net.notifyStateChanged();   // FxmeNet: the bank is state
 }
 
 void MangoAudioProcessor::undoStore()
@@ -568,6 +619,7 @@ void MangoAudioProcessor::undoStore()
     undoSlot = -1;
     undoTree = juce::ValueTree();
     sendChangeMessage();
+    net.notifyStateChanged();   // FxmeNet: the bank is state
 }
 
 int MangoAudioProcessor::activeConfig() const
@@ -587,6 +639,9 @@ void MangoAudioProcessor::requestConfigRecall (int slot)
     // makes re-clicking the active slot a "revert to stored".
     if (alreadyActive)
     {
+        // FxmeNet: no parameter moved, so the server knows nothing of this
+        // recall; the mirror reports the reverted state (applyConfig).
+        reportNextRecall = true;
         pendingRecall.store (slot);
         triggerAsyncUpdate();
     }
@@ -618,6 +673,19 @@ void MangoAudioProcessor::applyConfig (int slot)
     if (! cfg.isValid())
         return;   // empty slot: never clobber the live setup
 
+    // FxmeNet: the server recalls the same slot from the same bank (the
+    // `config` parameter travels), on the same boundary (timerCallback reads
+    // its wrap counters): nothing to send. Except a "revert to stored"
+    // (re-clicking the active slot), which moves no parameter: that one is
+    // left for pollEditsForNet to report.
+    if (std::exchange (reportNextRecall, false))
+        applyConfigNow (cfg, slot);
+    else
+        absorbEdits ([&] { applyConfigNow (cfg, slot); });
+}
+
+void MangoAudioProcessor::applyConfigNow (const juce::ValueTree& cfg, int slot)
+{
     const auto params = cfg.getChildWithName ("Params");
     for (int i = 0; i < params.getNumProperties(); ++i)
     {
@@ -718,7 +786,44 @@ void MangoAudioProcessor::setStateInformation (const void* data, int sizeInBytes
     armedSlot = -1;
     noteConfigApplied (activeConfig());
 
+    // FxmeNet: a state handed over (in a mirror, the server's) is no edit.
+    lastEditSignature = editSignature();
+    reportNextRecall = false;
+
     sendChangeMessage();         // editor: reload everything
+}
+
+//==============================================================================
+juce::uint64 MangoAudioProcessor::editSignature() const
+{
+    juce::uint64 h = 1469598103934665603ULL;          // FNV-1a, as configSignature
+    auto mix = [&h] (juce::uint64 v) { h ^= v; h *= 1099511628211ULL; };
+
+    {
+        const juce::ScopedLock sl (engine.lock());
+        for (int lane : engine.laneOrder())
+            mix ((juce::uint64) lane);
+        for (int i = 0; i < numLanes; ++i)
+            for (const auto& b : engine.sequencerFor (i).blocks())
+            {
+                mix ((juce::uint64) ((b.id << 20) ^ (b.startStep << 10) ^ b.endStep));
+                mix ((juce::uint64) std::hash<std::string> {} (b.content));
+            }
+    }
+
+    mix ((juce::uint64) (juce::int64) viewState.selectedLane);
+    mix ((juce::uint64) (juce::int64) viewState.selectedBlock);
+    mix ((viewState.configsShown ? 1u : 0u) | (viewState.presetsShown ? 2u : 0u));
+    return h;
+}
+
+void MangoAudioProcessor::pollEditsForNet()
+{
+    const auto signature = editSignature();
+    if (signature == lastEditSignature)
+        return;
+    lastEditSignature = signature;
+    net.notifyStateChanged();
 }
 
 //==============================================================================

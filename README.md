@@ -293,6 +293,18 @@ Everything responds live: turn a knob while a block is sounding and you hear
 it straight away, without the effect restarting or losing its place in the
 rhythm. Looping a section in your DAW replays it identically each time round.
 
+## Under FxmeNet
+
+Mango is FxmeNet-aware. [FxmeNet](https://github.com/odoare/FxmeNet) runs a
+plugin's processing on a server on your network while its editor stays in
+the DAW. Under it, Mango's editor works as in a normal track: the playheads,
+the active blocks, the meters, the tempo and the held MIDI notes show what
+the server plays, and whatever you edit (blocks, their text, lane order, the
+config bank, a preset loaded) reaches the server within a fraction of a
+second. A config recall timed to the next bar or pattern lands on the
+server's boundary. The DAW's copy and the server's must be the same version
+of Mango.
+
 ## Building
 
 JUCE 9, FxmeTools and clap-juce-extensions are pinned in

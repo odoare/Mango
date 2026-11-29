@@ -26,6 +26,7 @@
 #include "Components/PresetOverlay.h"
 #include "Components/ConfigPanel.h"
 #include "Components/MeterStrip.h"
+#include "MangoVersion.h"   // generated: MANGO_VERSION_DISPLAY
 
 //==============================================================================
 class MangoAudioProcessorEditor : public juce::AudioProcessorEditor,
@@ -59,7 +60,7 @@ private:
     fxme::FxmeLookAndFeel lnf;
 
     fxme::TopBar topBar { "Mango", "modular sound mangler",
-                          JucePlugin_VersionString,
+                          MANGO_VERSION_DISPLAY,
                           juce::ImageCache::getFromMemory (BinaryData::logo686_png,
                                                            BinaryData::logo686_pngSize) };
 

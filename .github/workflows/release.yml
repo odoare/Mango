@@ -12,10 +12,27 @@ on:
 
 # JUCE and FxmeTools are fetched by CMake at the commits pinned in
 # cmake/Dependencies.cmake; -DFXME_USE_SIBLINGS=OFF makes sure of it.
+#
+# The version is the tag's: cmake/Version.cmake reads it with git describe
+# (hence fetch-depth: 0), for the hosts, the window and the macOS installer
+# (through build/version.txt). A manual run builds whatever the latest tag
+# gives. The release notes are the tag's section of CHANGELOG.md
+# (.github/changelog-notes.sh): a tag without one stops the workflow at its
+# first job.
 
 jobs:
+  # ── CHANGELOG.md has the tag's section ────────────────────────────────────
+  changelog:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check CHANGELOG.md has the tag's section
+        if: startsWith(github.ref, 'refs/tags/')
+        run: bash .github/changelog-notes.sh "${GITHUB_REF_NAME#v}" > /dev/null
+
   # ── Linux x86_64 ──────────────────────────────────────────────────────────
   build-linux-x86_64:
+    needs: changelog
     runs-on: ubuntu-latest
     steps:
       - name: Install system dependencies
@@ -30,6 +47,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: Mango
+          fetch-depth: 0   # history and tags: the version is the tag's (cmake/Version.cmake)
 
       - name: Configure & Build
         run: |
@@ -38,6 +56,15 @@ jobs:
           # build it alone first to keep peak RAM down, then the rest.
           cmake --build Mango/build --config Release --target MangoBinaryData --parallel 1
           cmake --build Mango/build --config Release --parallel 2
+
+      - name: Check the version against the tag
+        shell: bash
+        run: |
+          BUILT=$(tr -d '[:space:]' < Mango/build/version.txt)
+          echo "Version built: $BUILT"
+          if [[ "$GITHUB_REF" == refs/tags/* && "$BUILT" != "${GITHUB_REF_NAME#v}" ]]; then
+            echo "::error::built $BUILT, but the tag is $GITHUB_REF_NAME"; exit 1
+          fi
 
       - name: Package
         run: |
@@ -55,11 +82,13 @@ jobs:
 
   # ── Windows x86_64 ────────────────────────────────────────────────────────
   build-windows:
+    needs: changelog
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
         with:
           path: Mango
+          fetch-depth: 0   # history and tags: the version is the tag's (cmake/Version.cmake)
 
       - name: Set up MSVC environment
         uses: ilammy/msvc-dev-cmd@v1
@@ -71,6 +100,15 @@ jobs:
           cmake -B Mango/build -S Mango -G Ninja -DCMAKE_BUILD_TYPE=Release -DFXME_USE_SIBLINGS=OFF
           cmake --build Mango/build --target MangoBinaryData --parallel 1
           cmake --build Mango/build --parallel
+
+      - name: Check the version against the tag
+        shell: bash
+        run: |
+          BUILT=$(tr -d '[:space:]' < Mango/build/version.txt)
+          echo "Version built: $BUILT"
+          if [[ "$GITHUB_REF" == refs/tags/* && "$BUILT" != "${GITHUB_REF_NAME#v}" ]]; then
+            echo "::error::built $BUILT, but the tag is $GITHUB_REF_NAME"; exit 1
+          fi
 
       - name: Package
         shell: bash
@@ -89,11 +127,13 @@ jobs:
 
   # ── macOS universal (arm64 + x86_64) ──────────────────────────────────────
   build-macos:
-    runs-on: macos-14
+    needs: changelog
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
         with:
           path: Mango
+          fetch-depth: 0   # history and tags: the version is the tag's (cmake/Version.cmake)
 
       - name: Configure & Build
         run: |
@@ -108,6 +148,15 @@ jobs:
           cmake --build Mango/build --config Release --target MangoBinaryData --parallel 1
           # Capped at 2: the universal build doubles the compile/link load.
           cmake --build Mango/build --config Release --parallel 2
+
+      - name: Check the version against the tag
+        shell: bash
+        run: |
+          BUILT=$(tr -d '[:space:]' < Mango/build/version.txt)
+          echo "Version built: $BUILT"
+          if [[ "$GITHUB_REF" == refs/tags/* && "$BUILT" != "${GITHUB_REF_NAME#v}" ]]; then
+            echo "::error::built $BUILT, but the tag is $GITHUB_REF_NAME"; exit 1
+          fi
 
       # This step used to print `lipo -info` and pass whatever it found, so a
       # single-architecture build sailed through CI and shipped. It now fails
@@ -154,8 +203,7 @@ jobs:
 
       - name: Build pkg installer
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          [[ "$VERSION" =~ ^[0-9] ]] || VERSION="0.3.0"   # manual runs have no tag
+          VERSION=$(tr -d '[:space:]' < Mango/build/version.txt)   # the tag's, as CMake found it
           ART=Mango/build/Mango_artefacts/Release
           mkdir -p pkg_root/Library/Audio/Plug-Ins/VST3
           mkdir -p pkg_root/Library/Audio/Plug-Ins/Components
@@ -198,6 +246,14 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            CHANGELOG.md
+            .github
+      - name: Release notes from CHANGELOG.md
+        run: bash .github/changelog-notes.sh "${GITHUB_REF_NAME#v}" > release-notes.md
+
       - name: Download all artefacts
         uses: actions/download-artifact@v4
         with:
@@ -210,4 +266,4 @@ jobs:
           files: |
             artifacts/*.zip
             artifacts/*.pkg
-          generate_release_notes: true
+          body_path: release-notes.md

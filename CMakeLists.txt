@@ -17,7 +17,9 @@ if(APPLE)
     set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "Target architectures")
 endif()
 
-project(Mango VERSION 0.3.0 LANGUAGES C CXX)
+# The version is the git tag's (cmake/Version.cmake), nowhere else.
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/Version.cmake)
+project(Mango VERSION ${MANGO_VERSION_NUMBER} LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -83,6 +85,15 @@ file(GLOB MANGO_INCLUDE_DIRS LIST_DIRECTORIES true
 )
 list(FILTER MANGO_INCLUDE_DIRS EXCLUDE REGEX "\\.(c|cc|cpp|cxx|h|hpp|hxx|mm)$")
 target_include_directories(Mango PRIVATE ${MANGO_INCLUDE_DIRS})
+
+# The version the window shows, in a generated header (rewritten only when
+# it changes, so a new commit recompiles the editor, not the whole plugin);
+# version.txt for the release workflow (the macOS installer's version, and
+# the check against the tag).
+configure_file(${CMAKE_CURRENT_SOURCE_DIR}/cmake/MangoVersion.h.in
+               ${CMAKE_CURRENT_BINARY_DIR}/generated/MangoVersion.h @ONLY)
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/version.txt "${MANGO_VERSION_NUMBER}\n")
+target_include_directories(Mango PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
 
 # Image assets (logo, artwork, splash) + factory preset XML. The presets are
 # APVTS-state XML saved by the plugin; PresetManager keeps every embedded
@@ -163,7 +174,8 @@ if(MANGO_BUILD_TESTS)
         ${FXMETOOLS_WDL_FFT})
     target_include_directories(MangoRenderTest PRIVATE
         ${CMAKE_BINARY_DIR}/Mango_artefacts/JuceLibraryCode
-        ${CMAKE_CURRENT_SOURCE_DIR}/Source)
+        ${CMAKE_CURRENT_SOURCE_DIR}/Source
+        ${CMAKE_CURRENT_BINARY_DIR}/generated)
     target_compile_definitions(MangoRenderTest PRIVATE
         JucePlugin_Name="Mango"
         JucePlugin_VersionString="${PROJECT_VERSION}"

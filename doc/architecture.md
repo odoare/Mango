@@ -266,6 +266,38 @@ none/parse error), `isReEnter`.
   a visible-row check) after a grid change, config recall or preset load.
   The two panels are mutually exclusive in both directions, so the stored
   pair can never disagree.
+- **FxmeNet** (`fxme::net::NetBridge net`, the processor's last member;
+  FxmeTools `doc/fxmenet-howto.md`). Under FxmeNet the DSP runs on a server
+  and the DAW's copy is a *mirror* that never processes.
+  - *Telemetry, server to mirror:* the meters (`inL` … `aux2R`), and as
+    scalars every lane's playhead step and active block (`step<i>`,
+    `block<i>`), the held MIDI notes (`midiLast`, `midiCount`, `held<i>`),
+    the tempo (`bpm`) and the bar / pattern wrap counters (`bars`,
+    `patterns`). In a mirror `prepareToPlay` hands the registry to
+    `MangoEngine::setMirrorTelemetry`, and the engine's GUI getters read it
+    instead of their atomics, so the editor is unchanged.
+  - *State, mirror to server:* the blocks are edited from several places
+    (the editor, and `fxme::SequencerRubber` on its own), so the mirror
+    polls `editSignature()` (lane order, every block's range and text, the
+    view state) at 10 Hz (`netPoll`) and calls `net.notifyStateChanged()`
+    when it moves; FxmeNet then sends the whole state. Bank edits
+    (`storeConfig`, `clearConfig`, `undoStore`, `setConfigIncludeParams`)
+    and a preset load report themselves.
+  - *Changes the server makes itself* are absorbed without a report
+    (`absorbEdits`): a config recall (the `config` parameter travels, both
+    sides recall from the same bank, and a quantised recall waits for the
+    server's wrap counters, so it lands on the same boundary), the grid
+    applied from `stepsize` / `numsteps`, and a state handed over by the
+    host. An edit already pending is still sent. A "revert to stored"
+    (re-clicking the active slot) moves no parameter, so the server would not
+    know: that recall is not absorbed (`reportNextRecall`), and the poll sends
+    the reverted state.
+  - Known transient: storing over an occupied slot moves the `config`
+    selector, which reaches the server at once as a parameter, while the
+    new bank follows with the state at FxmeNet's next poll (about 20 ms);
+    the server may recall the old contents of that slot for that time,
+    before the state replaces everything (`setStateInformation` also
+    cancels a pending recall).
 
 ## 5. Override mini-language (Source/Dsp/OverrideParser.h)
 
