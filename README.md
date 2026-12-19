@@ -307,6 +307,11 @@ of Mango.
 
 ## Building
 
+On Linux, `make` builds the plugins (Release, in `build/`) and `make install`
+copies them in: VST3 to `~/.vst3`, CLAP to `~/.clap`, the standalone app to `~/bin`. `make uninstall`
+removes them. The rest of this section is the plain CMake build that the
+Makefile wraps.
+
 JUCE 9, FxmeTools and clap-juce-extensions are pinned in
 `cmake/Dependencies.cmake`. CMake uses a sibling clone when there is one
 (`../JUCE`, `../FxmeTools`, `../clap-juce-extensions`) and otherwise fetches the

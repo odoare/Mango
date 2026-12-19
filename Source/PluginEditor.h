@@ -19,6 +19,7 @@
 #include <JuceHeader.h>
 #include "PluginProcessor.h"
 #include "Theme.h"
+#include "AppSettings.h"
 #include "Components/LaneRackComponent.h"
 #include "Components/BusBar.h"
 #include "Components/EffectPanel.h"
@@ -29,7 +30,7 @@
 #include "MangoVersion.h"   // generated: MANGO_VERSION_DISPLAY
 
 //==============================================================================
-class MangoAudioProcessorEditor : public juce::AudioProcessorEditor,
+class MangoAudioProcessorEditor : public fxme::ScalableEditor,   // the GUI size, behind the gear
                                   private juce::Timer,
                                   private juce::ChangeListener
 {
@@ -68,10 +69,12 @@ private:
     mng::BusBar busBar;
 
     // Top bar, left to right: the level meters, then the compact preset
-    // strip and its toggle (the full browser covers the right column).
+    // strip and its toggle (the full browser covers the right column), then
+    // the gear (the GUI size, machine-wide).
     mng::MeterStrip meters { processor };
     fxme::PresetBarComponent presetBar { processor.getPresetManager() };
     juce::TextButton presetToggle;
+    fxme::GuiScaleGearButton gearButton { mng::appProperties() };
     mng::PresetOverlay presetOverlay { processor.getPresetManager() };
     juce::Rectangle<int> rightColumnBounds;
 

@@ -16,7 +16,7 @@ using ComboBoxAttachment = juce::AudioProcessorValueTreeState::ComboBoxAttachmen
 
 //==============================================================================
 MangoAudioProcessorEditor::MangoAudioProcessorEditor (MangoAudioProcessor& p)
-    : AudioProcessorEditor (&p), processor (p), rack (p), busBar (p), configPanel (p)
+    : fxme::ScalableEditor (p, mng::appProperties()), processor (p), rack (p), busBar (p), configPanel (p)
 {
     setLookAndFeel (&lnf);
     lnf.setAccentColour (theme::mangoYellow);   // tints every inherited combo box's menu
@@ -50,9 +50,11 @@ MangoAudioProcessorEditor::MangoAudioProcessorEditor (MangoAudioProcessor& p)
     presetToggle.setColour (juce::TextButton::textColourOnId,  theme::mangoYellow.brighter (0.6f));
     presetToggle.setTooltip ("Show / hide the preset browser");
     presetToggle.setButtonText (juce::String::fromUTF8 ("\xe2\x96\xbe"));   // down triangle
+    gearButton.setAccent (theme::mangoYellow);
     topBar.setRightControls ({ { &meters, mng::MeterStrip::kWidth },
                                { &presetBar, 230 },
-                               { &presetToggle, 30 } });
+                               { &presetToggle, 30 },
+                               { &gearButton, 24 } });
     addChildComponent (presetOverlay);   // shown on demand, over the right column
 
     // The preset browser covers the whole right column, so the two views are

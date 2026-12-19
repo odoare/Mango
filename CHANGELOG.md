@@ -12,6 +12,17 @@ here (`.github/changelog-notes.sh`).
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-19
+
+### Added
+
+- **GUI size.** A gear in the top bar opens the settings: the size of the
+  window and everything in it, 50 to 200 % in steps of 10. Saved for every
+  instance; open windows follow at once.
+- **Makefile** (Linux). `make` builds the plugins in Release; `make install`
+  also copies them in: VST3 to `~/.vst3`, CLAP to `~/.clap`, the standalone
+  app to `~/bin`. `make uninstall` removes them.
+
 ## [0.2.2] - 2026-12-11
 
 ### Fixed
@@ -78,7 +89,8 @@ here (`.github/changelog-notes.sh`).
 Releases up to 0.2.0 predate this file: their notes are on the
 [releases page](https://github.com/odoare/Mango/releases).
 
-[Unreleased]: https://github.com/odoare/Mango/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/odoare/Mango/compare/v0.2.3...HEAD
+[0.2.3]: https://github.com/odoare/Mango/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/odoare/Mango/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/odoare/Mango/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/odoare/Mango/compare/v0.1.3...v0.2.0
