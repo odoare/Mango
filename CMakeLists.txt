@@ -200,4 +200,11 @@ if(MANGO_BUILD_TESTS)
         juce::juce_recommended_config_flags)
     add_dependencies(MangoRenderTest Mango)
     add_test(NAME MangoRenderTest COMMAND MangoRenderTest)
+
+    # What FxmeTools provides to the sample pool: EmbeddedAudio, the marker
+    # editor. (Absent from an older FxmeTools than the pool needs.)
+    if(EXISTS ${FXMETOOLS_DIR}/tests/audio/CMakeLists.txt)
+        add_subdirectory(${FXMETOOLS_DIR}/tests/audio FxmeToolsAudioTests)
+        add_test(NAME FxmeToolsAudioTests COMMAND FxmeToolsAudioTests)
+    endif()
 endif()

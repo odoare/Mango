@@ -801,6 +801,25 @@ above all, a record that the **current** release can accept it without
 breaking presets/sessions saved before it. Read §12.3 before touching state
 code — it lists the invariants the release must keep so this stays true.*
 
+### 12.0 Decisions (2026-12-31), which replace §12.1 and §12.2 where they differ
+
+- **Pool**: up to 8 sounds of at most 30 s, shared by all lanes and all
+  configs, with their markers (each with a permanent id).
+- **One draw per block**: the sound (8 weights), its marker, the retrigger
+  duration, and the pitch, speed and envelope around their std devs. The block
+  then retriggers that same slice, unchanged, to its end.
+- **Added to the lane's input** by default, optionally replacing it.
+- **The Samples pane covers the lanes**, not the right column.
+- **Audio is stored losslessly at the file's own depth.** `EmbeddedAudio` now
+  writes float WAV by default (the FLAC mentioned below was its version 0); the
+  pool uses its `compact` option, FLAC for integer files. A full pool can still pass FxmeNet's 64 MiB
+  control frame.
+- **DSP in FxmeTools core**: `dsp/OnsetDetector.h` and `synth/SlicePlayer.h`
+  (step 1); `synth/SliceMarkers.h`, `WaveformMarkerEditor` and
+  `EmbeddedAudio`'s `compact` option (step 2). Then: pool, state and pane
+  (3), the effect and its language keys (4), visuals, FxmeNet, factory presets
+  and docs (5).
+
 ### 12.1 Feature
 
 A tenth-plus effect type, **Player**, plays audio from a shared **loop pool**
