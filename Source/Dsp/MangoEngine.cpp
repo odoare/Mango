@@ -167,6 +167,11 @@ void MangoEngine::prepare (double sr, int maxBlockSize, int numChannels)
         lane.activeBlockId = -1;
     }
 
+    auditionPlayer.setFades (1.0f, 5.0f);
+    auditionPlayer.prepare (sr);
+    auditioned = nullptr;
+    auditionSlot = -1;
+
     // The engines are started from the first process() call, once the host
     // tempo is known — an enter fired here would draw durations at a stale
     // bpm.
@@ -343,6 +348,74 @@ void MangoEngine::syncEffectType (Lane& lane)
     // Re-enter the sounding block with the new effect.
     if (wasActive && blockId >= 0)
         handleBlockEnter (lane, blockId);
+}
+
+//==============================================================================
+void MangoEngine::setSamplePool (std::shared_ptr<const PoolSnapshot> next)
+{
+    const juce::ScopedLock sl (seqLock);
+    pool.swap (next);
+
+    // A marker moved: the audition goes on. Its sound left: it must not.
+    if (auditioned != nullptr
+        && (pool == nullptr || pool->sounds[(size_t) auditionSlot].recording.get() != auditioned))
+    {
+        auditionPlayer.stop();
+        auditioned = nullptr;
+        auditionSlot = -1;
+    }
+    // `next` holds the previous snapshot: a parameter, it is destroyed after
+    // the lock is released.
+}
+
+void MangoEngine::renderAudition (juce::AudioBuffer<float>& buffer)
+{
+    const auto request = auditionRequest.exchange (noRequest);
+    if (request != noRequest)
+    {
+        auditionPlayer.stop();
+        const int slot = (int) (request >> 32), markerId = (int) (request & 0x7fffffff);
+        if (request >= 0 && pool != nullptr && slot < numPoolSlots)
+        {
+            const auto& sound = pool->sounds[(size_t) slot];
+            const int index = sound.markers.indexOf (markerId);
+            if (sound.recording != nullptr && (index >= 0 || markerId == wholeSound))
+            {
+                fxme::SlicePlayer::Slice slice;
+                slice.mode = fxme::SlicePlayer::Mode::tape;   // speed 1: as recorded
+                if (index >= 0)
+                {
+                    slice.start = sound.markers[index].sample;
+                    slice.end = sound.markers.endOf (index);
+                }
+                auditionPlayer.start (sound.recording->audio, sound.recording->sampleRate, slice);
+                auditioned = sound.recording.get();
+                auditionSlot = slot;
+            }
+        }
+    }
+
+    if (auditionPlayer.isPlaying() && buffer.getNumChannels() > 0)
+    {
+        const bool stereo = buffer.getNumChannels() > 1;
+        auto* left  = buffer.getWritePointer (0);
+        auto* right = stereo ? buffer.getWritePointer (1) : nullptr;
+        float l, r;
+        for (int i = 0; i < buffer.getNumSamples() && auditionPlayer.next (l, r); ++i)
+        {
+            left[i] += stereo ? l : 0.5f * (l + r);
+            if (stereo)
+                right[i] += r;
+        }
+    }
+
+    if (! auditionPlayer.isPlaying())
+    {
+        auditioned = nullptr;
+        auditionSlot = -1;
+    }
+    pubAuditionPosition.store (auditionPlayer.getPosition());
+    pubAuditionSlot.store (auditionSlot);
 }
 
 //==============================================================================
@@ -608,6 +681,8 @@ void MangoEngine::process (juce::AudioBuffer<float>& buffer,
             buffer.applyGain (ch, 0, numSamples, wet);
             buffer.addFrom (ch, 0, dryBuffer, ch, 0, numSamples, 1.0f - wet);
         }
+
+    renderAudition (buffer);
 
     // Publish GUI state.
     publishedBpm.store (currentBpm);

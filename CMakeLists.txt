@@ -170,6 +170,7 @@ if(MANGO_BUILD_TESTS)
         Tests/RenderTest.cpp
         Source/PluginProcessor.cpp
         Source/PluginEditor.cpp
+        Source/SamplePool.cpp
         Source/Dsp/MangoEngine.cpp
         ${FXMETOOLS_WDL_FFT})
     target_include_directories(MangoRenderTest PRIVATE

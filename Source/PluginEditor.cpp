@@ -16,7 +16,7 @@ using ComboBoxAttachment = juce::AudioProcessorValueTreeState::ComboBoxAttachmen
 
 //==============================================================================
 MangoAudioProcessorEditor::MangoAudioProcessorEditor (MangoAudioProcessor& p)
-    : fxme::ScalableEditor (p, mng::appProperties()), processor (p), rack (p), busBar (p), configPanel (p)
+    : fxme::ScalableEditor (p, mng::appProperties()), processor (p), rack (p), busBar (p), configPanel (p), samplesPane (p)
 {
     setLookAndFeel (&lnf);
     lnf.setAccentColour (theme::mangoYellow);   // tints every inherited combo box's menu
@@ -69,6 +69,14 @@ MangoAudioProcessorEditor::MangoAudioProcessorEditor (MangoAudioProcessor& p)
     configToggle.onClick = [this] { showConfigs (configToggle.getToggleState()); };
     addAndMakeVisible (configToggle);
     addChildComponent (configPanel);
+
+    // ---- sample pool ---------------------------------------------------------
+    samplesToggle.setButtonText ("Samples");
+    samplesToggle.setAccent (theme::mangoGreen, theme::mangoGreen.brighter (0.3f));
+    samplesToggle.setTooltip ("Load sounds and edit their markers (over the lanes)");
+    samplesToggle.onClick = [this] { showSamples (samplesToggle.getToggleState()); };
+    addAndMakeVisible (samplesToggle);
+    addChildComponent (samplesPane);
 
     // ---- globals -------------------------------------------------------------
     theme::styleKnob (drywetKnob, "Dry/Wet", theme::mangoYellow);
@@ -177,6 +185,7 @@ void MangoAudioProcessorEditor::resized()
     auto left = r;
     busBar.setBounds (left.removeFromBottom (78).reduced (8, 4));
     rack.setBounds (left.reduced (8, 4));
+    samplesPane.setBounds (rack.getBounds());
 
     // Globals: three knobs + the step-size box.
     auto knobRow = right.removeFromTop (96);
@@ -188,6 +197,8 @@ void MangoAudioProcessorEditor::resized()
     auto sizeRow = right.removeFromTop (26);
     stepSizeLabel.setBounds (sizeRow.removeFromLeft (40));
     configToggle.setBounds (sizeRow.removeFromRight (84).reduced (0, 1));
+    sizeRow.removeFromRight (4);
+    samplesToggle.setBounds (sizeRow.removeFromRight (84).reduced (0, 1));
     sizeRow.removeFromRight (8);
     stepSizeBox.setBounds (sizeRow);
     right.removeFromTop (4);
@@ -232,6 +243,14 @@ void MangoAudioProcessorEditor::showPresets (bool shouldShow)
         presetOverlay.toFront (false);
         showConfigs (false);   // the two share the right column
     }
+}
+
+void MangoAudioProcessorEditor::showSamples (bool shouldShow)
+{
+    samplesToggle.setToggleState (shouldShow, juce::dontSendNotification);
+    processor.view().samplesShown = shouldShow;
+    samplesPane.setVisible (shouldShow);
+    rack.setVisible (! shouldShow);
 }
 
 void MangoAudioProcessorEditor::showConfigs (bool shouldShow)
@@ -323,6 +342,8 @@ void MangoAudioProcessorEditor::restoreView()
     showPresets (v.presetsShown);
     if (! v.presetsShown)
         showConfigs (v.configsShown);
+    showSamples (v.samplesShown);
+    samplesPane.refresh();   // the slot shown may be another one
 
     // The stored block may be gone (grid shrink, config recall, a preset
     // with different blocks): fall back to no selection rather than

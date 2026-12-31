@@ -102,12 +102,14 @@ Source/
   PluginProcessor.{h,cpp}     APVTS, MIDI->mididur, grid listener, state save/load
   PluginEditor.{h,cpp}        layout, selection flow, panel switching, ChangeListener
   ParamIDs.h                  mng::pid — globals + lanePrefix(i)="l<i>_", laneType(i)
+  SamplePool.{h,cpp}          the eight sounds and their markers: imports, state, decoding (§4)
   Theme.h                     mng::theme — colours, laneColour(i), styleKnob/styleCombo
   Dsp/
     MangoEngine.{h,cpp}       the core (see §3)
     EffectBase.h              effect interface, BlockContext, override helpers,
                               kCurveRange/attackGammaFor/releaseGammaFor,
                               normaliseAttackRelease
+    PoolSnapshot.h            the pool as the engine reads it (immutable)
     EffectTypes.h             EffectType enum + display names (extension point)
     DurationWeights.h         the 7 weight params + resolveTable(ctx, weights)
     OverrideParser.h          the mini-language (JUCE-free; see §5)
@@ -117,6 +119,7 @@ Source/
     LaneRackComponent.h       ruler + lane rows (LaneHeader + LockedRubber) + block painter
     BlockGraphics.h           per-effect visuals drawn inside blocks (see §7)
     EffectPanel.h             generic (lane × type) control panel — 48 pre-built
+    SamplesPane.h             the sample pool on screen, over the lanes (§7)
     BlockTextPanel.h          override-string TextEditor (red outline on parse error)
   Assets/logo686.png          FX-Mechanics logo (BinaryData)
 Tests/
@@ -266,6 +269,36 @@ none/parse error), `isReEnter`.
   a visible-row check) after a grid change, config recall or preset load.
   The two panels are mutually exclusive in both directions, so the stored
   pair can never disagree.
+- **Sample pool** (`SamplePool samplePool`): eight sounds of at most 30 s
+  (longer files are cut), with their markers, shared by all lanes and all
+  configs. Nothing plays them yet but the pane's audition; the Player effect
+  (§12) will.
+  - *State.* One `MangoPool` child living permanently in `apvts.state`, so
+    sessions and presets carry it: an `EmbeddedAudio` container (slots "0" to
+    "7", `compact` storage) and a `<Sound slot sensitivity markers/>` per
+    sound, `markers` being `id:sample:found` triples. No such child means an
+    empty pool, so loading an older preset empties it. `reload()` follows a
+    replaced state (`setStateInformation`, the presets' `onAfterLoad`); a
+    sound whose stored text is unchanged keeps its decoded recording.
+  - *Threads.* Imports and decoding run on two background threads, created at
+    the first job. An import embeds into a tree of its own; the message thread
+    then moves the entry into the state. The slot keeps its previous sound
+    until then, and for good if the file cannot be read. A decoding publishes
+    from its own thread, so an offline render waits for it in `processBlock`
+    (`isNonRealtime()` only). Each slot has a serial number: a job that ends
+    after its slot changed is dropped. `poolLock` is taken before the engine
+    lock, never after.
+  - *Engine.* Every edit makes a new `PoolSnapshot`, swapped in under the
+    engine lock by `MangoEngine::setSamplePool` and freed by the caller. The
+    audio thread never copies a `shared_ptr`. Anything that keeps a pointer to
+    a recording across blocks (the audition, later the Player) must let go of
+    it in `setSamplePool`.
+  - *Audition.* `auditionSound (slot, markerId)` plays a slice, or the whole
+    sound, on top of the output after the dry/wet. Under FxmeNet it is an
+    event, and its position comes back as telemetry (`auditionSlot`,
+    `auditionPosition`).
+  - Memory: a recording is held as a `MipmappedBuffer` (about twice its float
+    size), and once more by the pane for the sound it shows.
 - **FxmeNet** (`fxme::net::NetBridge net`, the processor's last member;
   FxmeTools `doc/fxmenet-howto.md`). Under FxmeNet the DSP runs on a server
   and the DAW's copy is a *mirror* that never processes.
@@ -376,6 +409,14 @@ middle, warm amber top-right. `theme::busColour` deliberately stays *off*
 the ramp — bus colours identify content, and four hues drawn from a
 three-colour ramp would separate neither from each other nor from the
 chrome.
+
+**Samples pane** (`SamplesPane`, the Samples toggle beside Configs, green):
+over the lane rack, which is hidden meanwhile; the right column stays usable,
+so it is independent of the configs and the presets. `ViewState` holds
+`samplesShown` and `samplesSlot` (not in `editSignature()`: the server has no
+use for them). Files dropped on a slot replace its sound; dropped elsewhere
+they only fill free slots. The size shown is the stored text's, in red above
+60 MB, since FxmeNet's control frame stops at 64.
 
 **Sequencer config bank** (8 slots): a config is a *snapshot*, stored in the
 state tree (`MangoBank` child of `apvts.state`), **not** in parameters — the
@@ -721,6 +762,9 @@ umbrella `FxmeTools/FxmeTools.h` (module v0.0.3):
   and the Random mode's audible balance matched step by step against
   panStateAt), pass repeatability (recomputes the
   expected draw), loop-jump re-entry (dotted quarter exposes stale phase).
+  The sample pool: import (markers at the bursts, 30 s cut, unreadable
+  file), marker edits, session and XML round trips, no second decoding of the
+  same audio, audition, and a sound removed while it plays.
   `MangoRenderTest <path.png>` instead dumps GUI snapshots (editor + gater +
   filter panels; pumps the message loop so the async grid update applies).
 - Verify cycle: `cmake --build build -j && ./build/MangoTests &&
@@ -816,8 +860,8 @@ code — it lists the invariants the release must keep so this stays true.*
   control frame.
 - **DSP in FxmeTools core**: `dsp/OnsetDetector.h` and `synth/SlicePlayer.h`
   (step 1); `synth/SliceMarkers.h`, `WaveformMarkerEditor` and
-  `EmbeddedAudio`'s `compact` option (step 2). Then: pool, state and pane
-  (3), the effect and its language keys (4), visuals, FxmeNet, factory presets
+  `EmbeddedAudio`'s `compact` option (step 2). Pool, state and pane are done
+  (3, see §4 and §7). Then: the effect and its language keys (4), visuals, FxmeNet, factory presets
   and docs (5).
 
 ### 12.1 Feature

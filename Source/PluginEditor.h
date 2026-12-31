@@ -26,6 +26,7 @@
 #include "Components/BlockTextPanel.h"
 #include "Components/PresetOverlay.h"
 #include "Components/ConfigPanel.h"
+#include "Components/SamplesPane.h"
 #include "Components/MeterStrip.h"
 #include "MangoVersion.h"   // generated: MANGO_VERSION_DISPLAY
 
@@ -51,6 +52,7 @@ private:
     void refreshBlockText();
     void showConfigs (bool shouldShow);
     void showPresets (bool shouldShow);
+    void showSamples (bool shouldShow);
 
     /** Applies the processor's stored view (panel visibility + selected
         block), dropping a selection that no longer exists. */
@@ -94,6 +96,10 @@ private:
     fxme::AccentToggle configToggle;
     mng::ConfigPanel configPanel;
     bool configsShown = false;
+
+    // The sample pool, over the lanes (the right column stays usable).
+    fxme::AccentToggle samplesToggle;
+    mng::SamplesPane samplesPane;
 
     mng::BlockTextPanel blockText;
 

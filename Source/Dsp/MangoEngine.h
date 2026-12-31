@@ -52,12 +52,14 @@
 
 #include <JuceHeader.h>
 #include <FxmeTools/net/TelemetryRegistry.h>
+#include <FxmeTools/synth/SlicePlayer.h>
 #include <array>
 #include <string>
 #include <unordered_map>
 #include "EffectBase.h"
 #include "EffectTypes.h"
 #include "HeldNotes.h"
+#include "PoolSnapshot.h"
 #include "../ParamIDs.h"
 
 namespace mng
@@ -229,6 +231,32 @@ public:
         return patternWraps.load();
     }
 
+    // ---- sample pool -----------------------------------------------------------
+
+    /** Hands over a new state of the pool. Any thread but the audio thread:
+        the previous one is freed here, outside the lock. */
+    void setSamplePool (std::shared_ptr<const PoolSnapshot> next);
+
+    /** Plays one slice of a sound over the output, as the Samples pane does
+        on a click: from marker `markerId` to the next one, or the whole
+        sound. Any thread; the last request wins. */
+    static constexpr int wholeSound = 0x7fffffff;   // no marker has this id
+    void audition (int slot, int markerId) noexcept
+    {
+        auditionRequest.store (((int64_t) slot << 32) | (int64_t) markerId);
+    }
+    void stopAudition() noexcept { auditionRequest.store (stopRequest); }
+
+    /** Where the audition is, in samples of the sound; slot -1: silent. */
+    struct AuditionState { int slot = -1; double position = 0.0; };
+    AuditionState guiAudition() const
+    {
+        if (const auto* t = mirror.load())
+            return { (int) std::lround (t->scalar (NetNames::auditionSlot)) - 1,
+                     (double) t->scalar (NetNames::auditionPosition) };
+        return { pubAuditionSlot.load(), pubAuditionPosition.load() };
+    }
+
     // ---- FxmeNet ---------------------------------------------------------------
 
     /** The telemetry channel names of the values above (the processor
@@ -241,6 +269,8 @@ public:
         static constexpr const char* bpm       = "bpm";
         static constexpr const char* bars      = "bars";
         static constexpr const char* patterns  = "patterns";
+        static constexpr const char* auditionSlot     = "auditionSlot";   // + 1; 0: silent
+        static constexpr const char* auditionPosition = "auditionPosition";
         std::array<std::string, numLanes> step, block;
         std::array<std::string, MidiNoteState::kMaxVoices> held;
 
@@ -285,6 +315,7 @@ private:
     void handleBlockEnter (Lane& lane, int blockId, bool isReEnter = false);
     void handleBlockExit (Lane& lane);
     void syncEffectType (Lane& lane);
+    void renderAudition (juce::AudioBuffer<float>& buffer);
 
     static uint64_t overrideKey (int laneIndex, int blockId)
     {
@@ -297,6 +328,17 @@ private:
     mutable juce::CriticalSection seqLock;
     std::unordered_map<uint64_t, ParsedOverrides> overrides;
     std::unordered_map<uint64_t, ParsedOverrides> overridesScratch;   // build target, message thread
+
+    // Under seqLock, like the sequencers.
+    std::shared_ptr<const PoolSnapshot> pool;
+    fxme::SlicePlayer auditionPlayer;
+    const PoolRecording* auditioned = nullptr;   // in `pool`, while it plays
+    int auditionSlot = -1;
+
+    static constexpr int64_t noRequest = -1, stopRequest = -2;
+    std::atomic<int64_t> auditionRequest { noRequest };
+    std::atomic<int>     pubAuditionSlot { -1 };
+    std::atomic<double>  pubAuditionPosition { 0.0 };
 
     std::atomic<float>* seedParam     = nullptr;
     std::atomic<float>* numLanesParam = nullptr;

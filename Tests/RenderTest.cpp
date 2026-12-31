@@ -1093,6 +1093,177 @@ static void testStateRoundTrip()
 }
 
 //==============================================================================
+/** A mono 16-bit file of short decaying bursts, one every quarter second. */
+static juce::File makeBurstFile (double seconds, const juce::String& name)
+{
+    const int length = (int) (seconds * kSampleRate);
+    juce::AudioBuffer<float> audio (1, length);
+    for (int i = 0; i < length; ++i)
+    {
+        const double t = std::fmod (i / kSampleRate, 0.25);
+        audio.setSample (0, i, (float) (0.7 * std::exp (-t * 40.0)
+                                        * std::sin (2.0 * juce::MathConstants<double>::pi * 900.0 * t)));
+    }
+
+    const auto file = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile (name);
+    file.deleteFile();
+    juce::WavAudioFormat wav;
+    std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (file);
+    auto writer = wav.createWriterFor (stream, juce::AudioFormatWriterOptions{}
+                                                   .withSampleRate (kSampleRate)
+                                                   .withNumChannels (1)
+                                                   .withBitsPerSample (16));
+    CHECK (writer != nullptr && writer->writeFromAudioSampleBuffer (audio, 0, length));
+    return file;
+}
+
+static bool waitForPool (mng::SamplePool& pool, int slot)
+{
+    // At least one turn: the end of an import is a message.
+    for (int i = 0; i < 500; ++i)
+    {
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+        if (! pool.info (slot).busy)
+            return true;
+    }
+    return false;
+}
+
+static void testSamplePool()
+{
+    const auto file = makeBurstFile (2.0, "mango_pool_test.wav");
+    const auto longFile = makeBurstFile (31.0, "mango_pool_long.wav");
+
+    MangoAudioProcessor a;
+    CHECK (a.samplePool.freeSlot (0) == 0);
+    CHECK (a.samplePool.storedBytes() == 0);
+
+    // Import: audio, name, and markers at the bursts.
+    CHECK (a.samplePool.importFiles ({ file.getFullPathName() }, 2) == 0);
+    CHECK (waitForPool (a.samplePool, 2));
+    auto sound = a.samplePool.info (2);
+    CHECK (sound.recording != nullptr);
+    if (sound.recording == nullptr)
+        return;
+    CHECK (sound.name == file.getFileName());
+    CHECK (sound.recording->audio.getNumSamples() == (int) (2.0 * kSampleRate));
+    CHECK (sound.markers.size() >= 6 && sound.markers.size() <= 9);
+    CHECK (a.samplePool.storedBytes() > 0);
+    CHECK (a.samplePool.freeSlot (2) == 3);
+
+    // Edits: one marker by hand, one moved, one removed.
+    auto markers = sound.markers;
+    CHECK (markers.add (30000) >= 0);
+    CHECK (markers.move (markers[1].id, markers[1].sample + 500));
+    CHECK (markers.remove (markers[3].id));
+    a.samplePool.setMarkers (2, markers);
+    CHECK (a.samplePool.info (2).markers == markers);
+
+    // A failed import leaves the slot as it was.
+    a.samplePool.importFiles ({ file.getSiblingFile ("mango_no_such_file.wav").getFullPathName() }, 2);
+    CHECK (waitForPool (a.samplePool, 2));
+    CHECK (a.samplePool.info (2).recording == sound.recording);
+    CHECK (a.samplePool.info (2).message.isNotEmpty());
+
+    // Cut at 30 s.
+    a.samplePool.importFiles ({ longFile.getFullPathName() }, 5);
+    CHECK (waitForPool (a.samplePool, 5));
+    CHECK (a.samplePool.info (5).recording != nullptr);
+    if (const auto r = a.samplePool.info (5).recording)
+        CHECK (r->audio.getNumSamples() == (int) (30.0 * kSampleRate));
+    a.samplePool.remove (5);
+    CHECK (a.samplePool.info (5).recording == nullptr && a.samplePool.info (5).name.isEmpty());
+
+    // Session round trip: the same samples and the same markers.
+    a.view().samplesShown = true;
+    a.view().samplesSlot  = 2;
+    juce::MemoryBlock state;
+    a.getStateInformation (state);
+
+    MangoAudioProcessor b;
+    b.setStateInformation (state.getData(), (int) state.getSize());
+    CHECK (b.samplePool.waitUntilDecoded (10000));
+    const auto restored = b.samplePool.info (2);
+    CHECK (restored.name == file.getFileName());
+    CHECK (restored.markers == markers);
+    CHECK (b.view().samplesShown && b.view().samplesSlot == 2);
+    CHECK (restored.recording != nullptr);
+    if (restored.recording != nullptr)
+    {
+        bool identical = restored.recording->audio.getNumSamples() == sound.recording->audio.getNumSamples();
+        for (int i = 0; identical && i < sound.recording->audio.getNumSamples(); ++i)
+        {
+            constexpr auto linear = fxme::MipmappedBuffer::Interpolation::linear;
+            identical = restored.recording->audio.read (0, 0, i, linear)
+                     == sound.recording->audio.read (0, 0, i, linear);
+        }
+        CHECK (identical);
+    }
+
+    // The same state again: nothing is decoded twice.
+    b.setStateInformation (state.getData(), (int) state.getSize());
+    CHECK (! b.samplePool.isDecoding());
+    CHECK (b.samplePool.info (2).recording == restored.recording);
+
+    // Through XML, as a preset file (every property comes back as text).
+    {
+        const auto xml = a.apvts.copyState().createXml();
+        MangoAudioProcessor c;
+        c.apvts.replaceState (juce::ValueTree::fromXml (*xml));
+        c.samplePool.reload();
+        CHECK (c.samplePool.waitUntilDecoded (10000));
+        CHECK (c.samplePool.info (2).recording != nullptr);
+        CHECK (c.samplePool.info (2).markers == markers);
+    }
+
+    // Audition: one slice over silence, then silence again.
+    {
+        b.prepareToPlay (kSampleRate, kBlockSize);
+        juce::AudioBuffer<float> buffer (2, kBlockSize);
+        juce::MidiBuffer midi;
+        auto play = [&] (int blocks)
+        {
+            float peak = 0.0f;
+            for (int i = 0; i < blocks; ++i)
+            {
+                buffer.clear();
+                b.processBlock (buffer, midi);
+                peak = juce::jmax (peak, buffer.getMagnitude (0, kBlockSize));
+            }
+            return peak;
+        };
+        CHECK (play (4) == 0.0f);
+        b.auditionSound (2, markers[0].id);
+        CHECK (play (4) > 0.1f);
+        CHECK (b.engine.guiAudition().slot == 2);
+        play (200);                                  // 2 s: past any slice
+        CHECK (b.engine.guiAudition().slot == -1);
+        CHECK (play (4) == 0.0f);
+
+        // Removed while it plays: it stops, and nothing dangles.
+        b.auditionSound (2, mng::MangoEngine::wholeSound);
+        CHECK (play (4) > 0.1f);
+        b.samplePool.remove (2);
+        CHECK (play (4) == 0.0f);
+    }
+
+    // A state from before the pool: empty, whatever was there.
+    {
+        MangoAudioProcessor old;
+        juce::MemoryBlock without;
+        old.getStateInformation (without);
+        a.setStateInformation (without.getData(), (int) without.getSize());
+        CHECK (a.samplePool.info (2).recording == nullptr);
+        CHECK (a.samplePool.storedBytes() == 0);
+        CHECK (! a.view().samplesShown);
+    }
+
+    file.deleteFile();
+    longFile.deleteFile();
+    std::printf ("sample pool: import, markers, state and audition.\n");
+}
+
+//==============================================================================
 /** Fake host playhead: playing, fixed bpm, ppq advancing per block. */
 struct FakePlayHead : juce::AudioPlayHead
 {
@@ -1422,6 +1593,18 @@ static void dumpEditorSnapshot (const juce::String& path)
     const juce::File base (path);
     writePng (*editor, base);
 
+    // The Samples pane over the lanes, with a sound in it.
+    {
+        const auto file = makeBurstFile (4.0, "mango_snapshot.wav");
+        p.samplePool.importFiles ({ file.getFullPathName() }, 0);
+        CHECK (waitForPool (p.samplePool, 0));
+        file.deleteFile();
+        p.view().samplesShown = true;
+        std::unique_ptr<juce::AudioProcessorEditor> withSamples (p.createEditor());
+        withSamples->setSize (1050, 650);
+        writePng (*withSamples, base.getSiblingFile (base.getFileNameWithoutExtension() + "_samples.png"));
+    }
+
     // The two most complex effect panels, standalone.
     fxme::FxmeLookAndFeel lnf;
     for (auto [type, name] : { std::pair { mng::EffectType::Gater, "gater" },
@@ -1464,6 +1647,7 @@ int main (int argc, char* argv[])
     testEffectMix();
     testConfigBank();
     testStateRoundTrip();
+    testSamplePool();
     testHostSync();
     testLiveWeightChange();
     testGateCurves();

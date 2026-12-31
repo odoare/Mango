@@ -15,6 +15,13 @@
 
 using namespace mng;
 
+namespace
+{
+    // FxmeNet events: a type byte, then the fields. Append only.
+    constexpr std::uint8_t auditionEvent = 1;   // u8 slot, u32 marker id
+    constexpr int noSlot = 255;                 // as the slot: stop
+}
+
 //==============================================================================
 MangoAudioProcessor::MangoAudioProcessor()
     // The two aux outputs are declared disabled: a host (or the standalone
@@ -49,6 +56,7 @@ MangoAudioProcessor::MangoAudioProcessor()
     {
         applyGridFromParameters();   // grid before blocks, so ranges are right
         sequencersFromTree (apvts.state.getChildWithName ("MangoSeq"));
+        samplePool.reload();         // the preset's sounds, or none
 
         // replaceState moved the config selector, which queued a recall:
         // cancel it, or the preset's live setup would be overwritten by
@@ -62,6 +70,20 @@ MangoAudioProcessor::MangoAudioProcessor()
         // FxmeNet: a preset loaded in the mirror's editor goes to the server.
         net.notifyStateChanged();
         lastEditSignature = editSignature();
+    };
+
+    samplePool.onEdited = [this] { net.notifyStateChanged(); };
+
+    // FxmeNet: what the editor triggers that is neither parameter nor state.
+    net.onEvent = [this] (const std::uint8_t* data, std::size_t size)
+    {
+        fxme::net::ByteReader r (data, size);
+        if (r.u8() != auditionEvent)
+            return;                  // from a newer version
+        const int slot     = r.u8();
+        const int markerId = (int) (r.u32() & 0x7fffffff);
+        if (r.ok())
+            auditionSound (slot, markerId);
     };
 
     // FxmeNet: everything the editor reads from the processor that is not a
@@ -92,6 +114,8 @@ MangoAudioProcessor::MangoAudioProcessor()
     // Exact as floats up to 2^24 boundaries; a quantised recall in the
     // mirror waits for the server's (timerCallback).
     net.telemetry().addScalar (Names::bars,     [this] { return (float) engine.barWrapCount(); });
+    net.telemetry().addScalar (Names::auditionSlot,     [this] { return (float) (engine.guiAudition().slot + 1); });
+    net.telemetry().addScalar (Names::auditionPosition, [this] { return (float) engine.guiAudition().position; });
     net.telemetry().addScalar (Names::patterns, [this] { return (float) engine.patternWrapCount(); });
 }
 
@@ -172,6 +196,11 @@ void MangoAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
 {
     juce::ScopedNoDenormals noDenormals;
 
+    // A bounce started right after the session was loaded: its sounds may
+    // still be being decoded. Offline there is time to wait for them.
+    if (isNonRealtime() && samplePool.isDecoding())
+        samplePool.waitUntilDecoded (30000);
+
     const int numSamples = buffer.getNumSamples();
 
     auto main = getBusBuffer (buffer, false, 0);
@@ -237,6 +266,27 @@ void MangoAudioProcessor::feedMeter (int tap, const juce::AudioBuffer<float>& so
     for (int ch = 0; ch < 2; ++ch)
         meters[(size_t) tap][(size_t) ch].process (
             source.getReadPointer (juce::jmin (ch, sourceChannels - 1)), n);
+}
+
+//==============================================================================
+void MangoAudioProcessor::auditionSound (int slot, int markerId)
+{
+    std::vector<std::uint8_t> event;
+    fxme::net::ByteWriter w (event);
+    w.u8 (auditionEvent);
+    w.u8 ((std::uint8_t) slot);
+    w.u32 ((std::uint32_t) markerId);
+    if (net.isMirror())
+        net.postEvent (event.data(), event.size());
+    else if (slot == noSlot)
+        engine.stopAudition();
+    else
+        engine.audition (slot, markerId);
+}
+
+void MangoAudioProcessor::stopAudition()
+{
+    auditionSound (noSlot, MangoEngine::wholeSound);
 }
 
 //==============================================================================
@@ -405,6 +455,8 @@ juce::ValueTree MangoAudioProcessor::viewToTree() const
     tree.setProperty ("selectedBlock", viewState.selectedBlock, nullptr);
     tree.setProperty ("configsShown",  viewState.configsShown,  nullptr);
     tree.setProperty ("presetsShown",  viewState.presetsShown,  nullptr);
+    tree.setProperty ("samplesShown",  viewState.samplesShown,  nullptr);
+    tree.setProperty ("samplesSlot",   viewState.samplesSlot,   nullptr);
     return tree;
 }
 
@@ -420,6 +472,8 @@ void MangoAudioProcessor::viewFromTree (const juce::ValueTree& tree)
     viewState.selectedBlock = (int)  tree.getProperty ("selectedBlock", -1);
     viewState.configsShown  = (bool) tree.getProperty ("configsShown",  false);
     viewState.presetsShown  = (bool) tree.getProperty ("presetsShown",  false);
+    viewState.samplesShown  = (bool) tree.getProperty ("samplesShown",  false);
+    viewState.samplesSlot   = juce::jlimit (0, numPoolSlots - 1, (int) tree.getProperty ("samplesSlot", 0));
 
     // The two panels share the right column, so they can never both be up.
     if (viewState.presetsShown)
@@ -779,6 +833,7 @@ void MangoAudioProcessor::setStateInformation (const void* data, int sizeInBytes
     applyGridFromParameters();   // grid before blocks, so ranges are right
     sequencersFromTree (seqTree);
     viewFromTree (viewTree);     // before the editor is told to reload
+    samplePool.reload();
 
     // As in the preset hook: the restored session's live setup wins over
     // the config the selector happens to point at.

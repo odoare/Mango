@@ -21,6 +21,7 @@
 #include <JuceHeader.h>
 #include <FxmeTools/net/NetBridge.h>   // FxmeNet
 #include "Dsp/MangoEngine.h"
+#include "SamplePool.h"
 
 //==============================================================================
 class MangoAudioProcessor : public juce::AudioProcessor,
@@ -69,6 +70,14 @@ public:
 
     mng::MangoEngine engine;
 
+    /** The sounds and their markers (the Samples pane edits them). */
+    mng::SamplePool samplePool { apvts, engine };
+
+    /** Plays a slice over the output, or a whole sound
+        (mng::MangoEngine::wholeSound); on the server under FxmeNet. */
+    void auditionSound (int slot, int markerId);
+    void stopAudition();
+
     /** Factory (BinaryData *_xml) + user presets; the side-state hooks keep
         the sequencer blocks (MangoSeq) inside preset files (see ctor). */
     fxme::PresetManager presetManager {
@@ -111,6 +120,8 @@ public:
         int  selectedBlock = -1;
         bool configsShown  = false;   // mutually exclusive with presetsShown
         bool presetsShown  = false;
+        bool samplesShown  = false;   // over the lanes: independent of the two above
+        int  samplesSlot   = 0;       // the sound the pane shows
     };
 
     /** Message thread only (the editor owns this). */
@@ -238,7 +249,9 @@ private:
     // (absorbEdits), or the mirror would send the server back what it has.
 
     /** Hash of what the editor edits that is neither a parameter nor the
-        config bank: lane order, every block (range and text), view state. */
+        config bank nor the sample pool (which reports its own edits): lane
+        order, every block (range and text), view state (but not the Samples
+        pane's, which the server has no use for). */
     juce::uint64 editSignature() const;
     void pollEditsForNet();
 
