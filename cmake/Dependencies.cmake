@@ -10,7 +10,7 @@ include(${CMAKE_CURRENT_LIST_DIR}/FxmeDeps.cmake)
 
 fxme_dependency(JUCE https://github.com/juce-framework/JUCE 9.0.4 SHALLOW)
 fxme_dependency(FxmeTools https://github.com/odoare/FxmeTools
-    09b82a6819709e0d48e548b3074cb16edd25dc43)   # SliceMarkers, WaveformMarkerEditor, compact EmbeddedAudio
+    ff881d9c9dc9bac09f20cc743c02797b7c068816)   # SliceMarkers, WaveformMarkerEditor, compact EmbeddedAudio
 # CLAP format (fxmetools_add_clap). Its last tag predates JUCE 9 support:
 # pinned to a commit. Brings the clap and clap-helpers submodules along.
 fxme_dependency(ClapJuceExtensions https://github.com/free-audio/clap-juce-extensions
