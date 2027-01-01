@@ -22,6 +22,19 @@ here (`.github/changelog-notes.sh`).
   markers found at their onsets and edited by hand. The sounds are saved in
   sessions and presets.
 
+### Changed
+
+- If a project **automates a lane's effect type**, check that automation: hosts
+  store it as a fraction of the list, which now has twelve entries. Saved
+  sessions and presets are not affected.
+
+### Fixed
+
+- Loading a preset or a session saved before a parameter existed now sets that
+  parameter to its default. It used to stay where it was, so the same preset
+  could sound different: the Std knobs of 0.2.0 did this with every factory
+  preset.
+
 ## [0.2.3] - 2026-12-19
 
 ### Added

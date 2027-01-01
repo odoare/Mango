@@ -365,13 +365,15 @@ private:
         if (! b.content.empty())
             ov = parseOverrides (b.content);
 
+        const auto pool = processor.samplePool.snapshot();   // held while painting
+
         // Benign unlocked reads: GUI-only, a transient stale value at worst.
         const BlockVisualContext c { apvts, pid::lanePrefix (laneIndex), laneIndex,
                                      (EffectType) (int) apvts.getRawParameterValue (pid::laneType (laneIndex))->load(),
                                      (uint64_t) (int64_t) apvts.getRawParameterValue (pid::seed)->load(),
                                      processor.engine.sequencerFor (laneIndex).getStepSizeBeats(),
                                      processor.engine.guiBpm(), processor.engine.guiMidiNotes(),
-                                     ov ? &*ov : nullptr };
+                                     ov ? &*ov : nullptr, pool.get() };
         mng::paintEffectVisual (g, r, c, b);
     }
 

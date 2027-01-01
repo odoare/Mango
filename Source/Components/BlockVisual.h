@@ -20,7 +20,7 @@
 #include "../Dsp/DurationWeights.h"
 #include "../Dsp/EffectTypes.h"
 #include "BlockGraphics.h"
-#include "../Dsp/Effects/PlayerEffect.h"      // its draw indices
+#include "../Dsp/Effects/PlayerEffect.h"      // its draws
 #include "../Dsp/Effects/PannerEffect.h"      // panStateAt: the visual follows the DSP
 #include "../Dsp/Effects/DelayEffect.h"       // kMaxDelaySeconds / kMaxFeedback
 #include "../Dsp/Effects/QuantizerEffect.h"   // kMaxDownFactor
@@ -41,6 +41,7 @@ struct BlockVisualContext
     double bpm = 120.0;
     MidiNoteState midi;
     const ParsedOverrides* overrides = nullptr;   // the block's, nullptr: none or a parse error
+    const PoolSnapshot* pool = nullptr;           // what a Player plays from, nullptr: nothing
 };
 
 /** Paints the effect-specific picture inside one block, from the lane's
@@ -291,11 +292,10 @@ inline void paintEffectVisual (juce::Graphics& g, juce::Rectangle<float> r,
 
         case EffectType::Player:
         {
-            // The retrigger grid under the envelope (which the DSP fits to
-            // the slice when that is shorter than a step).
             const auto lane = (uint64_t) laneIndex, block = (uint64_t) b.id;
+            const double interval = juce::jmax (1.0e-3, ovDurBeats (drawnBeats ("play_")));
             blockgfx::EnvShape s;
-            s.cycleBeats = s.openBeats = juce::jmax (1.0e-3, ovDurBeats (drawnBeats ("play_")));
+            s.cycleBeats = s.openBeats = interval;
             s.attFrac = gaussianFraction (c.seed, lane, block, PlayerEffect::drawAtt,
                                           ovOr (OvKey::Att, param ("play_att")), param ("play_attstd"));
             s.relFrac = gaussianFraction (c.seed, lane, block, PlayerEffect::drawRel,
@@ -305,7 +305,46 @@ inline void paintEffectVisual (juce::Graphics& g, juce::Rectangle<float> r,
                                           ovOr (OvKey::AttCurve, param ("play_attcurve")), param ("play_attcurvestd")));
             s.relGamma = releaseGammaFor (gaussianFraction (c.seed, lane, block, PlayerEffect::drawRelCurve,
                                           ovOr (OvKey::RelCurve, param ("play_relcurve")), param ("play_relcurvestd")));
-            blockgfx::paintEnvCurve (g, r, blockBeats, s, curveColour);
+
+            // The same choice as PlayerEffect::onBlockEnter.
+            std::array<float, (size_t) numPoolSlots> soundWeights {};
+            for (int i = 0; i < numPoolSlots; ++i)
+                soundWeights[(size_t) i] = apvts.getRawParameterValue (prefix + "play_s" + juce::String (i + 1))->load();
+            const auto choice = PlayerEffect::choose (c.pool, soundWeights, ovOr (OvKey::Snd, 0.0f), ovOr (OvKey::Mark, 0.0f),
+                                                      param ("play_end") >= 0.5f, c.seed, laneIndex, b.id);
+            if (choice.recording == nullptr)
+            {
+                // Nothing to play: the grid alone, faint.
+                blockgfx::paintEnvCurve (g, r, blockBeats, s, curveColour.withMultipliedAlpha (0.35f));
+                break;
+            }
+
+            double speed = juce::jlimit (PlayerEffect::kMinSpeed, PlayerEffect::kMaxSpeed, ovOr (OvKey::Speed,
+                PlayerEffect::speedOf (c.seed, laneIndex, b.id, param ("play_speed"), param ("play_speedstd"))));
+            if (ovOr (OvKey::Mode, param ("play_mode")) >= 0.5f)     // Tape: the pitch counts too
+                speed *= std::exp2 (juce::jlimit (-PlayerEffect::kMaxPitch, PlayerEffect::kMaxPitch, ovOr (OvKey::Pitch,
+                    PlayerEffect::pitchOf (c.seed, laneIndex, b.id, param ("play_pitch"), param ("play_pitchstd")))) / 12.0);
+
+            const double samplesPerBeat = choice.recording->sampleRate * speed * 60.0 / juce::jmax (1.0, bpm);
+            blockgfx::paintHits (g, r, blockBeats, interval, (choice.end - choice.start) / samplesPerBeat, s,
+                                 [&] (double from, double to)
+                                 {
+                                     return choice.recording->peakBetween (choice.start + from * samplesPerBeat,
+                                                                           choice.start + to * samplesPerBeat);
+                                 }, curveColour);
+
+            // Which slice: what to type after snd= and mark= to keep it.
+            if (r.getWidth() > 36.0f && r.getHeight() > 20.0f)
+            {
+                const auto text = juce::String (choice.slot + 1)
+                                + (choice.marker >= 0 ? "." + juce::String (choice.marker + 1) : juce::String());
+                const auto area = r.reduced (3.0f, 1.0f).removeFromBottom (11.0f);
+                g.setFont (juce::Font (juce::FontOptions (10.5f, juce::Font::bold)));
+                g.setColour (juce::Colours::black.withAlpha (0.6f));
+                g.drawText (text, area.translated (1.0f, 1.0f), juce::Justification::centredRight);
+                g.setColour (juce::Colours::white);
+                g.drawText (text, area, juce::Justification::centredRight);
+            }
             break;
         }
 

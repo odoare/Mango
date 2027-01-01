@@ -19,8 +19,10 @@
 #include <FxmeTools/dsp/OnsetDetector.h>
 #include <FxmeTools/synth/MipmappedBuffer.h>
 #include <FxmeTools/synth/SliceMarkers.h>
+#include <algorithm>
 #include <array>
 #include <memory>
+#include <vector>
 
 namespace mng
 {
@@ -34,6 +36,24 @@ struct PoolRecording
     fxme::MipmappedBuffer audio;
     double sampleRate = 44100.0;
     fxme::OnsetDetector onsets;   // analysed once; the pane picks from it
+
+    // For the pictures in the blocks: the highest level of every
+    // `peakLength` samples, as a fraction of the highest of all.
+    static constexpr int peakLength = 64;
+    std::vector<float> peaks;
+
+    /** The highest level between two positions, in samples; 0 outside. */
+    float peakBetween (double from, double to) const noexcept
+    {
+        float highest = 0.0f;
+        const auto count = (double) peaks.size();
+        if (to < 0.0 || from >= count * peakLength)
+            return highest;
+        const auto last = (size_t) std::min (count - 1.0, to / peakLength);
+        for (auto i = (size_t) (std::max (0.0, from) / peakLength); i <= last; ++i)
+            highest = std::max (highest, peaks[i]);
+        return highest;
+    }
 };
 
 struct PoolSound

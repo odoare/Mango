@@ -146,6 +146,53 @@ public:
                                                        (uint64_t) blockId, drawMarker));
     }
 
+    /** What a block plays. */
+    struct Choice
+    {
+        int slot = -1, marker = -1;               // marker -1: from the start
+        const PoolRecording* recording = nullptr; // nullptr: nothing
+        double start = 0.0, end = 0.0;            // in samples of the recording
+    };
+
+    /** `snd` and `mark`: the overrides, from 1; 0 without. `toEnd`: the slice
+        goes on past the next marker. */
+    static Choice choose (const PoolSnapshot* pool, const std::array<float, (size_t) numPoolSlots>& soundWeights,
+                          float snd, float mark, bool toEnd, uint64_t seed, int laneIndex, int blockId)
+    {
+        Choice c;
+        if (pool == nullptr)
+            return c;
+        c.slot = snd > 0.0f ? juce::roundToInt (juce::jlimit (1.0f, (float) numPoolSlots, snd)) - 1
+                            : chooseSound (*pool, soundWeights, seed, laneIndex, blockId);
+        if (c.slot < 0)
+            return c;
+        const auto& sound = pool->sounds[(size_t) c.slot];
+        if (sound.recording == nullptr)
+            return c;
+
+        c.recording = sound.recording.get();
+        c.marker = mark > 0.0f && ! sound.markers.isEmpty()
+                 ? juce::roundToInt (juce::jlimit (1.0f, (float) sound.markers.size(), mark)) - 1
+                 : chooseMarker (sound, seed, laneIndex, blockId);
+        c.start = c.marker >= 0 ? sound.markers[c.marker].sample : 0;
+        c.end = c.marker >= 0 && ! toEnd ? sound.markers.endOf (c.marker)
+                                         : c.recording->audio.getNumSamples();
+        return c;
+    }
+
+    static float pitchOf (uint64_t seed, int laneIndex, int blockId, float mean, float std)
+    {
+        return gaussianDraw (seed, (uint64_t) laneIndex, (uint64_t) blockId, drawPitch, mean, std,
+                             -kMaxPitch, kMaxPitch);
+    }
+
+    /** `std` in octaves: twice as fast is as likely as half as fast. */
+    static float speedOf (uint64_t seed, int laneIndex, int blockId, float mean, float std)
+    {
+        return std::exp2 (gaussianDraw (seed, (uint64_t) laneIndex, (uint64_t) blockId, drawSpeed,
+                                        std::log2 (mean), std, std::log2 (kMinSpeed), std::log2 (kMaxSpeed)));
+    }
+
     //==========================================================================
     void prepare (double sr, int, int) override
     {
@@ -190,40 +237,20 @@ public:
     {
         const auto lane = (uint64_t) ctx.laneIndex, block = (uint64_t) ctx.blockId;
 
-        // ---- which slice --------------------------------------------------
-        recording = nullptr;
-        if (pool != nullptr)
-        {
-            std::array<float, (size_t) numPoolSlots> soundWeights {};
-            for (size_t s = 0; s < soundWeights.size(); ++s)
-                soundWeights[s] = soundParams[s]->load();
+        std::array<float, (size_t) numPoolSlots> soundWeights {};
+        for (size_t s = 0; s < soundWeights.size(); ++s)
+            soundWeights[s] = soundParams[s]->load();
+        const auto choice = choose (pool, soundWeights, overrideOr (ctx, OvKey::Snd, 0.0f),
+                                    overrideOr (ctx, OvKey::Mark, 0.0f), endParam->load() >= 0.5f,
+                                    ctx.seed, ctx.laneIndex, ctx.blockId);
+        recording = choice.recording;
+        slice.start = choice.start;
+        slice.end = choice.end;
 
-            const float snd = overrideOr (ctx, OvKey::Snd, 0.0f);
-            const int slot = snd > 0.0f ? juce::jlimit (1, numPoolSlots, juce::roundToInt (snd)) - 1
-                                        : chooseSound (*pool, soundWeights, ctx.seed, ctx.laneIndex, ctx.blockId);
-            if (slot >= 0 && pool->sounds[(size_t) slot].recording != nullptr)
-            {
-                const auto& sound = pool->sounds[(size_t) slot];
-                const float mark = overrideOr (ctx, OvKey::Mark, 0.0f);
-                const int marker = mark > 0.0f && ! sound.markers.isEmpty()
-                    ? juce::jlimit (1, sound.markers.size(), juce::roundToInt (juce::jmin (mark, 1000.0f))) - 1
-                    : chooseMarker (sound, ctx.seed, ctx.laneIndex, ctx.blockId);
-
-                recording = sound.recording.get();
-                slice.start = marker >= 0 ? sound.markers[marker].sample : 0;
-                slice.end = marker >= 0 && endParam->load() < 0.5f ? sound.markers.endOf (marker)
-                                                                  : recording->audio.getNumSamples();
-            }
-        }
-
-        // ---- how it is played ---------------------------------------------
         const float pitch = juce::jlimit (-kMaxPitch, kMaxPitch, overrideOr (ctx, OvKey::Pitch,
-            gaussianDraw (ctx.seed, lane, block, drawPitch, pitchParam->load(), pitchStdParam->load(),
-                          -kMaxPitch, kMaxPitch)));
-        // Drawn in octaves: twice as fast is as likely as half as fast.
+            pitchOf (ctx.seed, ctx.laneIndex, ctx.blockId, pitchParam->load(), pitchStdParam->load())));
         const float speed = juce::jlimit (kMinSpeed, kMaxSpeed, overrideOr (ctx, OvKey::Speed,
-            std::exp2 (gaussianDraw (ctx.seed, lane, block, drawSpeed, std::log2 (speedParam->load()),
-                                     speedStdParam->load(), std::log2 (kMinSpeed), std::log2 (kMaxSpeed)))));
+            speedOf (ctx.seed, ctx.laneIndex, ctx.blockId, speedParam->load(), speedStdParam->load())));
         slice.pitchRatio = std::exp2 ((double) pitch / 12.0);
         slice.speed = speed;
         slice.mode = overrideOr (ctx, OvKey::Mode, modeParam->load()) >= 0.5f

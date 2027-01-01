@@ -312,10 +312,25 @@ none/parse error), `isReEnter`.
   - *State, mirror to server:* the blocks are edited from several places
     (the editor, and `fxme::SequencerRubber` on its own), so the mirror
     polls `editSignature()` (lane order, every block's range and text, the
-    view state) at 10 Hz (`netPoll`) and calls `net.notifyStateChanged()`
-    when it moves; FxmeNet then sends the whole state. Bank edits
+    view state, which FxmeNet saves with the project from the server) at 10 Hz
+    (`netPoll`) and reports when it moves: `reportState()`, and FxmeNet sends
+    the whole state. Bank edits
     (`storeConfig`, `clearConfig`, `undoStore`, `setConfigIncludeParams`)
     and a preset load report themselves.
+  - *With heavy sounds* (over 1 MB stored) the whole state is too much for
+    every move of a block. What the poll finds, and edits of markers alone,
+    then go as events of a few kB (`reportEdit`, `applyEdit`: the sequencers
+    and the view as a gzipped tree, or one sound's markers as text). The whole
+    state follows once the edits have paused for 10 s, because FxmeNet falls
+    back on the last state it was given when the server is gone. Loading or
+    removing a sound always sends the state.
+    Order: FxmeNet reads a reported state at its next tick and sends the
+    events queued meanwhile after it, so an event can arrive after a newer
+    state. Each carries `netGeneration`, the number of the last state
+    reported, which also travels in the state (root property); the server
+    ignores the events of an older one. The server says it understands these
+    events with the telemetry scalar `acceptsEdits`; until the mirror has seen
+    it, edits go as states.
   - *Changes the server makes itself* are absorbed without a report
     (`absorbEdits`): a config recall (the `config` parameter travels, both
     sides recall from the same bank, and a quantised recall waits for the
@@ -410,11 +425,16 @@ the ramp — bus colours identify content, and four hues drawn from a
 three-colour ramp would separate neither from each other nor from the
 chrome.
 
+**Player blocks** show the slice they play: its level (`PoolRecording::peaks`,
+one per 64 samples) at each retrigger, under the envelope, and `sound.marker`
+in the corner, which is what to type after `snd=` and `mark=` to keep it. The
+choice is `PlayerEffect::choose`, the one the DSP makes. Without a sound the
+retrigger grid is drawn alone, faint.
+
 **Samples pane** (`SamplesPane`, the Samples toggle beside Configs, green):
 over the lane rack, which is hidden meanwhile; the right column stays usable,
 so it is independent of the configs and the presets. `ViewState` holds
-`samplesShown` and `samplesSlot` (not in `editSignature()`: the server has no
-use for them). Files dropped on a slot replace its sound; dropped elsewhere
+`samplesShown` and `samplesSlot`. Files dropped on a slot replace its sound; dropped elsewhere
 they only fill free slots. The size shown is the stored text's, in red above
 60 MB, since FxmeNet's control frame stops at 64.
 
@@ -768,6 +788,9 @@ umbrella `FxmeTools/FxmeTools.h` (module v0.0.3):
   The Player: bursts of growing level tell which marker a hit came from;
   retrigger period, `snd`/`mark`/`pitch`/`speed`/`gain`/`pass`, no hit at the
   block's end, repeatability, and the proportions of the sound draw.
+  Parameters missing from a preset or a session. FxmeNet edits beside heavy
+  sounds, with two processors joined through `INetPlugin`: events instead of
+  states, an event overtaken by a state, the state after a pause.
   `MangoRenderTest <path.png>` instead dumps GUI snapshots (editor + gater +
   filter panels; pumps the message loop so the async grid update applies).
 - Verify cycle: `cmake --build build -j && ./build/MangoTests &&
@@ -841,14 +864,13 @@ umbrella `FxmeTools/FxmeTools.h` (module v0.0.3):
   battles, it's host keyboard routing (REAPER: "Send all keyboard input to
   plugin").
 
-## 12. Planned: the Player lane (design + forward-compatibility)
+## 12. The Player lane: decisions, and the rules for old states
 
-*Not implemented. This section is the design agreed for a future version and,
-above all, a record that the **current** release can accept it without
-breaking presets/sessions saved before it. Read §12.3 before touching state
-code — it lists the invariants the release must keep so this stays true.*
+The effect is described in §1, the pool and FxmeNet in §4, the pane in §7.
+§12.3 lists what keeps older presets and sessions loading: read it before
+touching state code.
 
-### 12.0 Decisions (2026-12-31), which replace §12.1 and §12.2 where they differ
+### 12.0 Decisions (2026-12-31)
 
 - **Pool**: up to 8 sounds of at most 30 s, shared by all lanes and all
   configs, with their markers (each with a permanent id).
@@ -857,71 +879,17 @@ code — it lists the invariants the release must keep so this stays true.*
   then retriggers that same slice, unchanged, to its end.
 - **Added to the lane's input** by default, optionally replacing it.
 - **The Samples pane covers the lanes**, not the right column.
-- **Audio is stored losslessly at the file's own depth.** `EmbeddedAudio` now
-  writes float WAV by default (the FLAC mentioned below was its version 0); the
-  pool uses its `compact` option, FLAC for integer files. A full pool can still pass FxmeNet's 64 MiB
-  control frame.
-- **DSP in FxmeTools core**: `dsp/OnsetDetector.h` and `synth/SlicePlayer.h`
-  (step 1); `synth/SliceMarkers.h`, `WaveformMarkerEditor` and
-  `EmbeddedAudio`'s `compact` option (step 2). Pool, state and pane are done
-  (3, see §4 and §7), and so are the effect and its language keys (4, §1).
-  Then: the slice drawn in the blocks, FxmeNet, factory presets
-  and docs (5).
+- **Audio is stored losslessly at the file's own depth.** The
+  pool uses `EmbeddedAudio`'s `compact` option: FLAC for integer files, float
+  WAV for the others. A full pool can pass FxmeNet's 64 MiB control frame.
+- **DSP in FxmeTools core**: `dsp/OnsetDetector.h`, `synth/SlicePlayer.h`,
+  `synth/SliceMarkers.h`. In the JUCE module: `WaveformMarkerEditor`.
+- **Configs share the live pool**: they do not recall sounds.
 
-### 12.1 Feature
+### 12.3 Old states
 
-A tenth-plus effect type, **Player**, plays audio from a shared **loop pool**
-instead of processing the incoming signal. The pool is a small set of audio
-loops the user drops in; each loop has **markers** on its waveform that name
-onsets to start playback from. Markers are set/moved by hand or placed
-automatically by transient detection.
-
-- **New pane** (like the Configs / Presets panes): a waveform plot of the
-  selected loop with its markers, add/move/delete of markers by hand, a
-  "detect transients" button, and loop import. Opens from a button in the
-  **gap between the step-size box and the Configs button** in the top-right
-  controls (room is already there). Mutually exclusive with the config and
-  preset panes, and stored in `ViewState` alongside them.
-- **Per-lane (Player) parameters**, drawn/retriggered exactly like the other
-  rhythmic effects: which **marker** to start from, the **playback rate**,
-  and the 8 duration-probability weights (1/4…1/64 × straight/triplet/dotted)
-  that set the **retrigger** rate inside each block. Each is overridable in
-  the mini-language (new `OvKey`s, e.g. `marker`, `rate`, reusing the
-  existing weight keys `w4…wdot`).
-
-### 12.2 Where each piece lives
-
-- **The audio pool is side state, not parameters** — same category as
-  `MangoSeq` and `MangoBank`. A new `MangoPool` child of `apvts.state` holds
-  the marker lists (and per-loop metadata); the audio bytes go through
-  **`fxme::EmbeddedAudio`** (FLAC + Base64 under the state's `EmbeddedAudio`
-  child, keyed by a slot id per loop). Because `EmbeddedAudio` and the state
-  tree round-trip through both `get/setStateInformation` **and**
-  `PresetManager`, **presets embed the audio automatically** — exactly what
-  the user asked for, and the same mechanism other FX-Mechanics plugins use
-  for impulse responses. No file paths are stored, so a preset is
-  self-contained across machines.
-- **Marker onsets and rate are lane parameters** (`l<i>_player_*`), so they
-  automate and sit in configs like every other lane parameter. The *pool
-  itself* (loops + markers) is shared across lanes and lives in `MangoPool`;
-  a lane parameter only indexes into it.
-- **Config bank**: `configParamKind` must classify the new `l<i>_player_*`
-  ids (marker/rate → voicing/Optional; the weights → voicing/Optional, as the
-  other effects' do). The pool is structure-ish but, like the blocks, is
-  better carried whole: a config already carries a `MangoSeq`, so it can carry
-  a `MangoPool` copy the same way if configs should recall loops. (Decide at
-  implementation time; not carrying it — configs share the live pool — is
-  also defensible and simpler.)
-- **Realtime**: playback is a per-lane voice reading a shared, immutable
-  decoded buffer. The decode (message thread) publishes an immutable
-  `shared_ptr<const AudioBuffer>` the audio thread reads without locking —
-  the pool is swapped, never mutated in place, so the seqLock is not extended
-  to cover sample data.
-
-### 12.3 Forward-compatibility verdict — **the current release is safe**
-
-Verified against the code as it ships. Adding the Player later will load
-every preset/session saved by the release **provided the rules below hold**.
+The Player came after 0.2.3. Presets and sessions saved before it load
+because the rules below hold, and they apply to whatever comes next.
 
 **Why it works — APVTS stores the *denormalised* value.** The load-bearing
 fact (checked in JUCE `AudioProcessorValueTreeState.cpp`: state writes
@@ -934,50 +902,40 @@ or 12. (Contrast VST3 *automation*, which is normalised: an automated
 preset/session state, and is called out as the one caveat.)
 
 **Why new parameters are safe.** APVTS matches parameters by string id, so
-`l<i>_player_*` ids simply don't exist in an old preset and load at their
-defaults; their position in `createParameters()` is irrelevant. New side-state
+`l<i>_play_*` ids simply don't exist in an old preset and load at their
+defaults (rule 6); their position in `createParameters()` is irrelevant. New side-state
 children (`MangoPool`, more `EmbeddedAudio` entries) are absent in old
 presets, and every reader here already tolerates an absent child
 (`viewFromTree`, `sequencersFromTree`, the `MangoBank` lookups all no-op on a
 missing/invalid tree).
 
-**Rules the release — and the Player patch — must keep for this to hold:**
+**Rules to keep:**
 
-1. **The effect enum is append-only.** Add `Player` (and any future type) at
+1. **The effect enum is append-only.** Add any future type at
    the **end** of `EffectType` / `effectTypeNames()`; never reorder or remove.
    Reordering silently reinterprets every stored `l<i>_type`. This is now the
    single most important state invariant and belongs in §10.
 2. **Never renumber existing choice parameters** (`busmode`, `pan_mode`,
    `flt_mode`, `dist_model`, `configsync`, …) for the same reason — append
    only. `busmode` already grew 3 → 5 this way safely.
-3. **Absent state children stay optional.** Keep reading them defensively; a
-   new `MangoPool` reader must no-op when the child is missing.
+3. **Absent state children stay optional.** Keep reading them defensively
+   (no `MangoPool` is an empty pool).
 4. **Embed audio, never reference paths** — use `fxme::EmbeddedAudio` so
    presets stay self-contained.
 5. A **new `OvKey` is appended** to the enum + `keyNames` (already the
    documented rule); old blocks simply never use it.
-6. **A brand-new parameter must be written into the factory presets.** This
-   is the one place where "absent defaulted" is *not* true, and it is worth
-   knowing exactly: in `updateParameterConnectionsToChildTrees`, a `<PARAM>`
-   child that exists but has no `value` gets
-   `getProperty (value, getDenormalisedDefaultValue())` — the default, as
-   expected. But a parameter with **no child at all** gets a fresh child with
-   only its id, and the following `flushParameterValuesToValueTree()` writes
-   its **current** value. So loading a preset saved before the parameter
-   existed leaves that parameter wherever the user last left it, silently.
-   `w64` (added 0.1.1) was therefore written into all seven factory XMLs with
-   `value="0.0"`. Same for any future addition — or the preset will drift
-   with whatever the user was doing beforehand.
+6. **A parameter missing from a state takes its default**, through
+   `fxme::PresetManager::addMissingParameters()`: called in
+   `setStateInformation`, and by the PresetManager on a preset load
+   (`setResetsMissingParameters (true)`). The APVTS alone does not do it: it
+   leaves such a parameter where the user last left it. Until 2027-01 each new
+   parameter therefore had to be written into the factory XMLs, and the Std
+   ones of 0.2.0 were forgotten. That is no longer needed.
 
 **No state-version tag is needed** and none exists: the format is additive and
-tolerant (unknown/extra ignored, absent defaulted — with the one exception in
-point 6 above). A version tag would only
+tolerant (unknown/extra ignored, absent defaulted). A version tag would only
 be worth adding if a future change had to *reinterpret* existing data (e.g.
-the `gate_att` range change in §11) — appending the Player does not.
-
-**One-line answer to the release question:** yes — as long as the effect enum
-and every choice parameter stay append-only, the shipping architecture will
-take the Player lane and still load presets/sessions made before it.
+the `gate_att` range change in §11).
 
 ## 13. Backlog: sequencer editing & UX
 
@@ -1050,7 +1008,7 @@ same care as any module change (and benefit every project).
 - **"The per-block text language is a side feature; give manual block setup
   instead."** Declined: the override language *is* the manual per-block
   setup, and it is central to what Mango is for. It stays and will grow
-  (see §12: the Player lane adds keys to it). The real problem the critique
+  (the Player lane added four keys to it). The real problem the critique
   points at is **discoverability**, which is being addressed instead: the
   override notice in the effect panel (§7), the printable reference
   (`doc/minilanguage.md`), and presets that do not depend on overrides.

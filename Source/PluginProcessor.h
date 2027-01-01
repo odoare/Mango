@@ -140,6 +140,10 @@ public:
         return first;
     }
 
+    /** FxmeNet: how long edits must pause, in tenths of a second, before the
+        whole state follows their events. */
+    int ticksBeforeFullState = 100;
+
     // ---- message-thread helpers used by the editor ---------------------------
 
     /** Stores a block's override string (under the engine lock) and re-parses
@@ -249,11 +253,31 @@ private:
     // (absorbEdits), or the mirror would send the server back what it has.
 
     /** Hash of what the editor edits that is neither a parameter nor the
-        config bank nor the sample pool (which reports its own edits): lane
-        order, every block (range and text), view state (but not the Samples
-        pane's, which the server has no use for). */
+        config bank nor the sample pool (which report their own): lane order,
+        every block (range and text), and the view state, which the server
+        needs because FxmeNet saves the project from there. */
     juce::uint64 editSignature() const;
+    juce::uint64 sequencerSignature() const;   // the same without the view
     void pollEditsForNet();
+
+    // The sounds weigh up to tens of MB in the state, too much to send along
+    // with every move of a block. When they are heavy, what the poll finds
+    // and the edits of markers go as events of a few kB (reportEdit), and the
+    // whole state follows once the edits have paused: FxmeNet falls back on
+    // the last state it was given when the server is gone.
+    //
+    // FxmeNet reads a state when it gets to it, later than the report, and
+    // sends the events queued meanwhile after it. Those posted before the
+    // report would take the server back: each event carries the number of
+    // the last state reported (netGeneration, which travels in the state),
+    // and the server ignores the older ones.
+    void reportState();
+    void reportEdit (const std::vector<std::uint8_t>& event, bool fullStateLater);
+    void applyEdit (std::uint8_t type, fxme::net::ByteReader&);   // on the server
+
+    std::atomic<std::uint32_t> netGeneration { 0 };
+    int ticksToFullState = 0;
+    juce::uint64 lastSequencerSignature = 0;
 
     /** Runs `change` (one the server makes itself) in a mirror without
         reporting it, unless an edit was already pending. */

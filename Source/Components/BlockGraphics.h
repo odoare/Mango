@@ -24,6 +24,8 @@
                  on down the main path)
       Panner     the stepped pan position (upper = left, centre, lower =
                  right) with its glide ramps, following the actual sequence
+      Player     the slice the block plays, at each retrigger and under its
+                 envelope, and which one it is
 
     Everything is drawn in *beats*: durations drawn from the probability
     weights are in beats, and the block's width maps linearly onto its
@@ -115,6 +117,35 @@ inline void paintMirroredEnv (juce::Graphics& g, juce::Rectangle<float> r,
     g.fillPath (p);
     g.setColour (colour);
     g.strokePath (p, juce::PathStrokeType (1.0f));
+}
+
+/** Player: every hit, as the level of what it plays (`levelAt (from, to)`, in
+    beats since the hit began) under its envelope, mirrored around the centre.
+    A hit lasts `hitBeats`, less if the next one or the block's end comes
+    first; `shape` gives the envelope's fractions and exponents. */
+inline void paintHits (juce::Graphics& g, juce::Rectangle<float> r, double blockBeats,
+                       double intervalBeats, double hitBeats, EnvShape shape,
+                       const std::function<float (double, double)>& levelAt, juce::Colour colour)
+{
+    if (r.getWidth() < 4.0f || blockBeats <= 0.0 || intervalBeats <= 0.0)
+        return;
+
+    const float  mid  = r.getCentreY(), half = r.getHeight() * 0.5f - 2.0f;
+    const double step = blockBeats / r.getWidth();
+    g.setColour (colour);
+    for (int x = 0; x < (int) r.getWidth(); ++x)
+    {
+        const double t     = x * step;
+        const double start = std::floor (t / intervalBeats) * intervalBeats;
+        const double length = juce::jmin (intervalBeats, hitBeats, blockBeats - start);
+        float h = 0.5f;                       // silence: a thin line
+        if (t - start < length)
+        {
+            shape.cycleBeats = shape.openBeats = length;
+            h = juce::jmax (h, half * levelAt (t - start, t - start + step) * envValue (t - start, shape));
+        }
+        g.fillRect (r.getX() + (float) x, mid - h, 1.0f, 2.0f * h);
+    }
 }
 
 /** Delay: vertical lines spaced by the delay time, heights decaying with

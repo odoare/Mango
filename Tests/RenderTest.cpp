@@ -1459,6 +1459,179 @@ static void testPlayer()
 }
 
 //==============================================================================
+/** Parameters a preset or a session says nothing of take their defaults. */
+static void testMissingParameters()
+{
+    MangoAudioProcessor p;
+    const char* ids[] = { "l0_gate_attstd", "l3_play_pitch", "l5_play_s2" };   // in no factory preset
+    const float values[] = { 0.3f, 7.0f, 0.2f };
+    auto move = [&] { for (int i = 0; i < 3; ++i) setParam (p, ids[i], values[i]); };
+    auto atDefaults = [&]
+    {
+        bool all = true;
+        for (auto* id : ids)
+        {
+            auto* param = p.apvts.getParameter (id);
+            all = all && std::abs (param->getValue() - param->getDefaultValue()) < 1.0e-4f;
+        }
+        return all;
+    };
+
+    move();
+    CHECK (! atDefaults());
+    const auto& factory = p.presetManager.getFactoryPresets();
+    CHECK (! factory.empty() && p.presetManager.loadPreset (factory.front()));
+    CHECK (atDefaults());
+
+    // A session: saved, then stripped of them.
+    move();
+    juce::MemoryBlock state;
+    p.getStateInformation (state);
+    auto tree = juce::ValueTree::readFromData (state.getData(), state.getSize());
+    for (auto* id : ids)
+        tree.removeChild (tree.getChildWithProperty ("id", id), nullptr);
+    juce::MemoryBlock older;
+    {
+        juce::MemoryOutputStream stream (older, false);
+        tree.writeToStream (stream);
+    }
+    p.setStateInformation (older.getData(), (int) older.getSize());
+    CHECK (atDefaults());
+    std::printf ("missing parameters: back to their defaults.\n");
+}
+
+//==============================================================================
+/** FxmeNet with heavy sounds: edits go as events, in order with the states. */
+static void testNetEdits()
+{
+    // 20 s of noise: about 2.5 MB once stored.
+    const auto file = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("mango_net_test.wav");
+    {
+        juce::AudioBuffer<float> audio (1, (int) (20.0 * kSampleRate));
+        juce::Random random (1);
+        for (int i = 0; i < audio.getNumSamples(); ++i)
+            audio.setSample (0, i, random.nextFloat() - 0.5f);
+        file.deleteFile();
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (file);
+        auto writer = wav.createWriterFor (stream, juce::AudioFormatWriterOptions{}
+                                                       .withSampleRate (kSampleRate).withNumChannels (1).withBitsPerSample (16));
+        CHECK (writer != nullptr && writer->writeFromAudioSampleBuffer (audio, 0, audio.getNumSamples()));
+    }
+
+    auto netOf = [] (MangoAudioProcessor& p)
+    {
+        void* object = nullptr;
+        p.getVST3ClientExtensions()->queryIAudioProcessor (fxme::net::netPluginIid, &object);
+        return static_cast<fxme::net::INetPlugin*> (object);
+    };
+    MangoAudioProcessor mirror, server;
+    auto* m = netOf (mirror);
+    auto* s = netOf (server);
+    CHECK (m != nullptr && s != nullptr);
+    if (m == nullptr || s == nullptr)
+        return;
+    m->setRole ((std::int32_t) fxme::net::Role::mirror);
+    s->setRole ((std::int32_t) fxme::net::Role::source);
+    mirror.prepareToPlay (kSampleRate, kBlockSize);
+    server.prepareToPlay (kSampleRate, kBlockSize);
+
+    std::vector<std::uint8_t> bytes (1 << 17);
+    auto telemetry = [&]
+    {
+        const auto n = s->readTelemetry (bytes.data(), (std::int32_t) bytes.size());
+        CHECK (n > 0 && m->writeTelemetry (bytes.data(), n) == fxme::net::resultOk);
+    };
+    auto takeEvents = [&]
+    {
+        const auto n = m->readEvents (bytes.data(), (std::int32_t) bytes.size());
+        return std::vector<std::uint8_t> (bytes.begin(), bytes.begin() + juce::jmax (0, (int) n));
+    };
+    auto deliver = [&] (const std::vector<std::uint8_t>& events)
+    {
+        CHECK (s->writeEvents (events.data(), (std::int32_t) events.size()) == fxme::net::resultOk);
+    };
+    auto sendState = [&]
+    {
+        juce::MemoryBlock state;
+        mirror.getStateInformation (state);
+        server.setStateInformation (state.getData(), (int) state.getSize());
+    };
+    auto wait = [] (int ms) { juce::MessageManager::getInstance()->runDispatchLoopUntil (ms); };
+
+    s->setTelemetryActive (1);
+    telemetry();
+
+    // No sound yet: an edit is a state, as ever.
+    auto count = m->getStateChangeCount();
+    const int id = addFullBlock (mirror, 0);
+    wait (300);
+    CHECK (m->getStateChangeCount() > count);
+    CHECK (takeEvents().empty());
+
+    mirror.samplePool.importFiles ({ file.getFullPathName() }, 1);
+    CHECK (waitForPool (mirror.samplePool, 1));
+    file.deleteFile();
+    CHECK (mirror.samplePool.storedBytes() > (1 << 20));
+    wait (300);
+    sendState();
+    CHECK (server.samplePool.waitUntilDecoded (20000));
+    CHECK (server.blockExists (0, id));
+
+    // Heavy: a block, the view and markers go as events.
+    count = m->getStateChangeCount();
+    mirror.setBlockContent (0, id, "snd=2 mark=3");
+    mirror.view().selectedLane = 0;
+    mirror.view().selectedBlock = id;
+    wait (300);
+    auto markers = mirror.samplePool.info (1).markers;
+    markers.clear();
+    markers.add (12345);
+    mirror.samplePool.setMarkers (1, markers);
+    CHECK (m->getStateChangeCount() == count);
+    auto events = takeEvents();
+    CHECK (! events.empty() && events.size() < 4096);
+    deliver (events);
+    CHECK (server.blockContent (0, id) == "snd=2 mark=3");
+    CHECK (server.view().selectedBlock == id);
+    CHECK (server.samplePool.info (1).markers == markers);
+    {
+        // And they are in what the server saves.
+        juce::MemoryBlock saved;
+        server.getStateInformation (saved);
+        MangoAudioProcessor reopened;
+        reopened.setStateInformation (saved.getData(), (int) saved.getSize());
+        CHECK (reopened.samplePool.waitUntilDecoded (20000));
+        CHECK (reopened.samplePool.info (1).markers == markers);
+        CHECK (reopened.blockContent (0, id) == "snd=2 mark=3");
+    }
+
+    // An event overtaken by a newer state does not take the server back.
+    mirror.setBlockContent (0, id, "mark=4");
+    wait (300);
+    events = takeEvents();
+    CHECK (! events.empty());
+    mirror.setBlockContent (0, id, "mark=5");
+    mirror.storeConfig (2, false);                 // reports a state
+    sendState();
+    deliver (events);
+    CHECK (server.blockContent (0, id) == "mark=5");
+
+    // Once the edits pause, the whole state is reported, once.
+    wait (300);
+    takeEvents();
+    mirror.ticksBeforeFullState = 5;
+    count = m->getStateChangeCount();
+    mirror.setBlockContent (0, id, "mark=6");
+    wait (300);
+    CHECK (m->getStateChangeCount() == count);
+    wait (1500);
+    CHECK (m->getStateChangeCount() == count + 1);
+
+    std::printf ("FxmeNet: edits as events beside heavy sounds.\n");
+}
+
+//==============================================================================
 /** Fake host playhead: playing, fixed bpm, ppq advancing per block. */
 struct FakePlayHead : juce::AudioPlayHead
 {
@@ -1798,6 +1971,16 @@ static void dumpEditorSnapshot (const juce::String& path)
         std::unique_ptr<juce::AudioProcessorEditor> withSamples (p.createEditor());
         withSamples->setSize (1050, 650);
         writePng (*withSamples, base.getSiblingFile (base.getFileNameWithoutExtension() + "_samples.png"));
+
+        // And lanes that play it: the slices in the blocks.
+        p.view().samplesShown = false;
+        for (int lane = 0; lane < 3; ++lane)
+            setParam (p, mng::pid::laneType (lane), (float) (int) mng::EffectType::Player);
+        setParam (p, "l1_play_w8", 1.0f);
+        setParam (p, "l2_play_rel", 0.8f);
+        std::unique_ptr<juce::AudioProcessorEditor> withPlayers (p.createEditor());
+        withPlayers->setSize (1050, 650);
+        writePng (*withPlayers, base.getSiblingFile (base.getFileNameWithoutExtension() + "_blocks.png"));
     }
 
     // The most complex effect panels, standalone.
@@ -1845,6 +2028,8 @@ int main (int argc, char* argv[])
     testStateRoundTrip();
     testSamplePool();
     testPlayer();
+    testMissingParameters();
+    testNetEdits();
     testHostSync();
     testLiveWeightChange();
     testGateCurves();

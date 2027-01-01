@@ -47,6 +47,10 @@ namespace
         recording->audio.build (audio.getArrayOfReadPointers(), audio.getNumChannels(), length);
         recording->onsets.analyse (audio.getArrayOfReadPointers(), audio.getNumChannels(),
                                    length, reader->sampleRate);
+
+        const float highest = juce::jmax (1.0e-6f, audio.getMagnitude (0, length));
+        for (int start = 0; start < length; start += PoolRecording::peakLength)
+            recording->peaks.push_back (audio.getMagnitude (start, juce::jmin (PoolRecording::peakLength, length - start)) / highest);
         return recording;
     }
 
@@ -116,14 +120,48 @@ void SamplePool::publish()
     for (size_t i = 0; i < slots.size(); ++i)
         if (slots[i].recording != nullptr)
             next->sounds[i] = { slots[i].recording, slots[i].markers };
+    published = next;
     engine.setSamplePool (std::move (next));
 }
 
-void SamplePool::edited()
+void SamplePool::edited (int markersOf)
 {
     sendChangeMessage();
     if (onEdited != nullptr)
-        onEdited();
+        onEdited (markersOf);
+}
+
+std::shared_ptr<const PoolSnapshot> SamplePool::snapshot() const
+{
+    const juce::ScopedLock sl (poolLock);
+    return published;
+}
+
+juce::String SamplePool::markersText (int slot) const
+{
+    const juce::ScopedLock sl (poolLock);
+    return toText (slots[(size_t) slot].markers);
+}
+
+void SamplePool::applyMarkers (int slot, double percent, const juce::String& text)
+{
+    {
+        const juce::ScopedLock sl (poolLock);
+        auto& s = slots[(size_t) slot];
+        auto sound = soundTree (slot);
+        if (! sound.isValid())
+            return;
+        s.sensitivity = juce::jlimit (0.0, 100.0, percent);
+        s.savedMarkers = text;             // read when the audio is, if it is not yet
+        sound.setProperty (sensProp, s.sensitivity, nullptr);
+        sound.setProperty (markersProp, text, nullptr);
+        if (s.recording != nullptr)
+        {
+            s.markers = fromText (text, s.recording->audio.getNumSamples());
+            publish();
+        }
+    }
+    sendChangeMessage();
 }
 
 //==============================================================================
@@ -351,7 +389,7 @@ void SamplePool::handleAsyncUpdate()
     }
 
     if (changed)
-        edited();
+        edited (-1);
     else
         sendChangeMessage();
 }
@@ -387,7 +425,7 @@ void SamplePool::remove (int slot)
             pool.removeChild (soundTree (slot), nullptr);
         publish();
     }
-    edited();
+    edited (-1);
 }
 
 void SamplePool::setMarkers (int slot, const fxme::SliceMarkers& markers)
@@ -401,7 +439,7 @@ void SamplePool::setMarkers (int slot, const fxme::SliceMarkers& markers)
         writeSound (slot);
         publish();
     }
-    edited();
+    edited (slot);
 }
 
 void SamplePool::setSensitivity (int slot, double percent, bool finished)
@@ -417,7 +455,7 @@ void SamplePool::setSensitivity (int slot, double percent, bool finished)
         publish();
     }
     if (finished)
-        edited();
+        edited (slot);
     else
         sendChangeMessage();
 }

@@ -214,6 +214,10 @@ The sounds are stored without loss inside the session and inside presets, so
 the original files are not needed afterwards. The pane shows how much they
 add. Loading a preset replaces all the sounds with the preset's.
 
+A Player block shows the slice it plays at each retrigger, and its number:
+`2.5` is sound 2, marker 5. Type `snd=2 mark=5` in the block to keep it
+whatever the seed.
+
 ## Per-block override language
 
 *Full reference, printable:* [doc/minilanguage.md](doc/minilanguage.md)
@@ -321,7 +325,9 @@ the active blocks, the meters, the tempo and the held MIDI notes show what
 the server plays, and whatever you edit (blocks, their text, lane order, the
 config bank, a preset loaded) reaches the server within a fraction of a
 second. A config recall timed to the next bar or pattern lands on the
-server's boundary. The DAW's copy and the server's must be the same version
+server's boundary. Sounds loaded in the Samples pane are sent to the server
+when they are loaded; keep them under 60 MB in all (the pane shows their
+size), more cannot be sent. The DAW's copy and the server's must be the same version
 of Mango.
 
 ## Building

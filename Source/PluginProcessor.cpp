@@ -20,6 +20,16 @@ namespace
 {
     // FxmeNet events: a type byte, then the fields. Append only.
     constexpr std::uint8_t auditionEvent = 1;   // u8 slot, u32 marker id
+    constexpr std::uint8_t sequencerEvent = 2;  // u32 generation, a gzipped tree: MangoSeq, MangoView
+    constexpr std::uint8_t markersEvent = 3;    // u32 generation, u8 slot, f32 sensitivity, UTF-8 markers
+
+    // Said by the server: it understands the two above.
+    constexpr const char* acceptsEdits = "acceptsEdits";
+
+    // Above this (stored, in bytes) the sounds are not sent along with every
+    // edit of a block.
+    constexpr juce::int64 heavyPool = 1 << 20;
+
     constexpr int noSlot = 255;                 // as the slot: stop
 }
 
@@ -69,23 +79,53 @@ MangoAudioProcessor::MangoAudioProcessor()
         sendChangeMessage();         // editor: reload everything
 
         // FxmeNet: a preset loaded in the mirror's editor goes to the server.
-        net.notifyStateChanged();
+        reportState();
         lastEditSignature = editSignature();
     };
 
-    samplePool.onEdited = [this] { net.notifyStateChanged(); };
+    // Parameters added since a preset was saved get their defaults.
+    presetManager.setResetsMissingParameters (true);
+
+    samplePool.onEdited = [this] (int markersOf)
+    {
+        if (! net.isMirror())
+            return;
+        if (markersOf < 0)
+        {
+            reportState();               // sounds came or went
+            return;
+        }
+        std::vector<std::uint8_t> event;
+        fxme::net::ByteWriter w (event);
+        const auto text = samplePool.markersText (markersOf);
+        w.u8 (markersEvent);
+        w.u32 (netGeneration.load());
+        w.u8 ((std::uint8_t) markersOf);
+        w.f32 ((float) samplePool.info (markersOf).sensitivity);
+        w.bytes (text.toRawUTF8(), text.getNumBytesAsUTF8());
+        reportEdit (event, true);
+    };
 
     // FxmeNet: what the editor triggers that is neither parameter nor state.
     net.onEvent = [this] (const std::uint8_t* data, std::size_t size)
     {
         fxme::net::ByteReader r (data, size);
-        if (r.u8() != auditionEvent)
-            return;                  // from a newer version
-        const int slot     = r.u8();
-        const int markerId = (int) (r.u32() & 0x7fffffff);
-        if (r.ok())
-            auditionSound (slot, markerId);
+        const auto type = r.u8();
+        if (type == auditionEvent)
+        {
+            const int slot     = r.u8();
+            const int markerId = (int) (r.u32() & 0x7fffffff);
+            if (r.ok())
+                auditionSound (slot, markerId);
+        }
+        else if (type == sequencerEvent || type == markersEvent)
+        {
+            // Posted before the state this one was last given: already in it.
+            if (r.u32() == netGeneration.load() && r.ok())
+                applyEdit (type, r);
+        }                            // else from a newer version
     };
+    net.telemetry().addScalar (acceptsEdits, [] { return 1.0f; });
 
     // FxmeNet: everything the editor reads from the processor that is not a
     // parameter. Names are stable: a mirror skips the ones it does not know.
@@ -633,7 +673,7 @@ void MangoAudioProcessor::storeConfig (int slot, bool includeParams)
 
     noteConfigApplied (slot);
     sendChangeMessage();
-    net.notifyStateChanged();   // FxmeNet: the bank is state
+    reportState();   // FxmeNet: the bank is state
 }
 
 bool MangoAudioProcessor::configIncludeParams() const
@@ -648,7 +688,7 @@ void MangoAudioProcessor::setConfigIncludeParams (bool shouldInclude)
 {
     bankTree().setProperty ("includeParams", shouldInclude, nullptr);
     sendChangeMessage();
-    net.notifyStateChanged();   // FxmeNet: the bank is state
+    reportState();   // FxmeNet: the bank is state
 }
 
 void MangoAudioProcessor::clearConfig (int slot)
@@ -661,7 +701,7 @@ void MangoAudioProcessor::clearConfig (int slot)
     undoTree = cfg.createCopy();
     bankTree().removeChild (cfg, nullptr);
     sendChangeMessage();
-    net.notifyStateChanged();   // FxmeNet: the bank is state
+    reportState();   // FxmeNet: the bank is state
 }
 
 void MangoAudioProcessor::undoStore()
@@ -679,7 +719,7 @@ void MangoAudioProcessor::undoStore()
     undoSlot = -1;
     undoTree = juce::ValueTree();
     sendChangeMessage();
-    net.notifyStateChanged();   // FxmeNet: the bank is state
+    reportState();   // FxmeNet: the bank is state
 }
 
 int MangoAudioProcessor::activeConfig() const
@@ -813,6 +853,7 @@ void MangoAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     auto state = apvts.copyState();
     state.setProperty ("version", 1, nullptr);
+    state.setProperty ("netGeneration", (int) netGeneration.load(), nullptr);
 
     state.removeChild (state.getChildWithName ("MangoSeq"), nullptr);
     state.appendChild (sequencersToTree(), nullptr);
@@ -834,6 +875,12 @@ void MangoAudioProcessor::setStateInformation (const void* data, int sizeInBytes
     const auto viewTree = tree.getChildWithName ("MangoView");
     tree.removeChild (seqTree, nullptr);
     tree.removeChild (viewTree, nullptr);
+    netGeneration.store ((std::uint32_t) (int) tree.getProperty ("netGeneration", 0));
+    tree.removeProperty ("netGeneration", nullptr);
+
+    // Parameters this session was saved without get their defaults, instead
+    // of staying where they are.
+    fxme::PresetManager::addMissingParameters (tree, apvts);
     apvts.replaceState (tree);
 
     applyGridFromParameters();   // grid before blocks, so ranges are right
@@ -849,13 +896,14 @@ void MangoAudioProcessor::setStateInformation (const void* data, int sizeInBytes
 
     // FxmeNet: a state handed over (in a mirror, the server's) is no edit.
     lastEditSignature = editSignature();
+    lastSequencerSignature = sequencerSignature();
     reportNextRecall = false;
 
     sendChangeMessage();         // editor: reload everything
 }
 
 //==============================================================================
-juce::uint64 MangoAudioProcessor::editSignature() const
+juce::uint64 MangoAudioProcessor::sequencerSignature() const
 {
     juce::uint64 h = 1469598103934665603ULL;          // FNV-1a, as configSignature
     auto mix = [&h] (juce::uint64 v) { h ^= v; h *= 1099511628211ULL; };
@@ -872,19 +920,98 @@ juce::uint64 MangoAudioProcessor::editSignature() const
             }
     }
 
+    return h;
+}
+
+juce::uint64 MangoAudioProcessor::editSignature() const
+{
+    auto h = sequencerSignature();
+    auto mix = [&h] (juce::uint64 v) { h ^= v; h *= 1099511628211ULL; };
+
     mix ((juce::uint64) (juce::int64) viewState.selectedLane);
     mix ((juce::uint64) (juce::int64) viewState.selectedBlock);
-    mix ((viewState.configsShown ? 1u : 0u) | (viewState.presetsShown ? 2u : 0u));
+    mix ((viewState.configsShown ? 1u : 0u) | (viewState.presetsShown ? 2u : 0u)
+         | (viewState.samplesShown ? 4u : 0u) | ((juce::uint64) viewState.samplesSlot << 3));
     return h;
 }
 
 void MangoAudioProcessor::pollEditsForNet()
 {
+    // What events carried, in full once the edits have paused (reportEdit).
+    if (ticksToFullState > 0 && --ticksToFullState == 0)
+        reportState();
+
     const auto signature = editSignature();
     if (signature == lastEditSignature)
         return;
     lastEditSignature = signature;
+
+    const auto sequencers = sequencerSignature();
+    const bool onlyTheView = sequencers == lastSequencerSignature;
+    lastSequencerSignature = sequencers;
+
+    juce::ValueTree edit ("MangoEdit");
+    edit.appendChild (sequencersToTree(), nullptr);
+    edit.appendChild (viewToTree(), nullptr);
+    juce::MemoryOutputStream packed;
+    {
+        juce::GZIPCompressorOutputStream gzip (packed);
+        edit.writeToStream (gzip);
+    }
+
+    std::vector<std::uint8_t> event;
+    fxme::net::ByteWriter w (event);
+    w.u8 (sequencerEvent);
+    w.u32 (netGeneration.load());
+    w.bytes (packed.getData(), packed.getDataSize());
+    reportEdit (event, ! onlyTheView);
+}
+
+void MangoAudioProcessor::reportState()
+{
+    if (net.isMirror())
+        ++netGeneration;             // events posted until now are in this state
+    ticksToFullState = 0;
     net.notifyStateChanged();
+}
+
+void MangoAudioProcessor::reportEdit (const std::vector<std::uint8_t>& event, bool fullStateLater)
+{
+    if (samplePool.storedBytes() > heavyPool
+        && net.telemetry().scalar (acceptsEdits) > 0.5f
+        && net.postEvent (event.data(), event.size()))
+    {
+        if (fullStateLater)
+            ticksToFullState = ticksBeforeFullState;
+        return;
+    }
+    reportState();
+}
+
+void MangoAudioProcessor::applyEdit (std::uint8_t type, fxme::net::ByteReader& r)
+{
+    if (type == markersEvent)
+    {
+        const int slot = r.u8();
+        const float sensitivity = r.f32();
+        const auto length = r.remaining();
+        const auto* text = r.take (length);
+        if (r.ok() && slot < numPoolSlots)
+            samplePool.applyMarkers (slot, sensitivity,
+                                     length > 0 ? juce::String::fromUTF8 ((const char*) text, (int) length) : juce::String());
+        return;
+    }
+
+    const auto length = r.remaining();
+    const auto* packed = r.take (length);
+    if (packed == nullptr)
+        return;
+    const auto edit = juce::ValueTree::readFromGZIPData (packed, length);
+    if (! edit.hasType ("MangoEdit"))
+        return;
+    sequencersFromTree (edit.getChildWithName ("MangoSeq"));
+    viewFromTree (edit.getChildWithName ("MangoView"));
+    sendChangeMessage();
 }
 
 //==============================================================================

@@ -51,9 +51,10 @@ public:
     SamplePool (juce::AudioProcessorValueTreeState&, MangoEngine&);
     ~SamplePool() override;
 
-    /** After an edit of the pool by the user (not after a reload). Message
+    /** After an edit of the pool by the user (not after a reload): the slot
+        whose markers alone changed, or -1 when sounds came or went. Message
         thread. */
-    std::function<void()> onEdited;
+    std::function<void (int markersOf)> onEdited;
 
     /** The state was replaced (session, preset): follow it. Sounds whose
         audio is the same are kept, the others are decoded in the background. */
@@ -65,6 +66,14 @@ public:
     /** False if it took longer than `timeoutMs`. Not for the audio thread in
         real time. */
     bool waitUntilDecoded (int timeoutMs) const;
+
+    /** What the engine plays from, to draw it. Keep it while drawing. */
+    std::shared_ptr<const PoolSnapshot> snapshot() const;
+
+    /** The markers as saved, and the way back: FxmeNet's server receives the
+        edits of markers alone like this, without the sounds (no onEdited). */
+    juce::String markersText (int slot) const;
+    void applyMarkers (int slot, double sensitivity, const juce::String& text);
 
     // ---- for the pane (message thread) ----------------------------------------
 
@@ -133,7 +142,7 @@ private:
     void startDecoding (int slot, const juce::ValueTree& audioEntry);
     void addJob (std::function<void()>);
     void publish();                        // poolLock held
-    void edited();
+    void edited (int markersOf);
 
     juce::AudioProcessorValueTreeState& apvts;
     MangoEngine& engine;
@@ -141,6 +150,7 @@ private:
     juce::CriticalSection poolLock;
     std::array<Slot, (size_t) numPoolSlots> slots;
     std::vector<Import> finishedImports;
+    std::shared_ptr<const PoolSnapshot> published;
 
     std::atomic<int> numDecoding { 0 };
     juce::WaitableEvent decoded;
