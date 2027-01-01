@@ -121,6 +121,7 @@ Source/
     BlockGraphics.h           per-effect visuals drawn inside blocks (see §7)
     EffectPanel.h             generic (lane × type) control panel, all pre-built
     SamplesPane.h             the sample pool on screen, over the lanes (§7)
+    SettingsPanel.h           what the gear opens (GUI size, Player stops with the DAW)
     BlockTextPanel.h          override-string TextEditor (red outline on parse error)
   Assets/logo686.png          FX-Mechanics logo (BinaryData)
 Tests/
@@ -297,6 +298,14 @@ none/parse error), `isReEnter`.
     sound, on top of the output after the dry/wet. Under FxmeNet it is an
     event, and its position comes back as telemetry (`auditionSlot`,
     `auditionPosition`).
+  - *Stopping with the host.* `mng::playerStopsWithHost()` (AppSettings.h, off
+    by default) is a machine-wide setting, like the GUI size, because it only
+    matters while nothing is being played or rendered. `processBlock` passes
+    it to the engine, which calls `EffectBase::setSoundAllowed` on the Player
+    of every lane. The Player then goes on unheard, its input untouched, with
+    a 3 ms fade on a change. It is ignored offline, when the host gives no
+    position, and in the standalone application (whose JUCE playhead always
+    says "not playing").
   - Memory: a recording is held as a `MipmappedBuffer` (about twice its float
     size), and once more by the pane for the sound it shows.
 - **FxmeNet** (`fxme::net::NetBridge net`, the processor's last member;
@@ -309,6 +318,9 @@ none/parse error), `isReEnter`.
     `patterns`). In a mirror `prepareToPlay` hands the registry to
     `MangoEngine::setMirrorTelemetry`, and the engine's GUI getters read it
     instead of their atomics, so the editor is unchanged.
+  - *The stop setting, mirror to server:* the server says which value it
+    applies (telemetry `stopsWithHost`: 1 no, 2 yes, 0 from an older server),
+    and the mirror's poll sends its own (event 4) until they agree.
   - *State, mirror to server:* the blocks are edited from several places
     (the editor, and `fxme::SequencerRubber` on its own), so the mirror
     polls `editSignature()` (lane order, every block's range and text, the
@@ -787,7 +799,8 @@ umbrella `FxmeTools/FxmeTools.h` (module v0.0.3):
   same audio, audition, and a sound removed while it plays.
   The Player: bursts of growing level tell which marker a hit came from;
   retrigger period, `snd`/`mark`/`pitch`/`speed`/`gain`/`pass`, no hit at the
-  block's end, repeatability, and the proportions of the sound draw.
+  block's end, repeatability, and the proportions of the sound draw. Silence
+  while the host is stopped, when asked.
   Parameters missing from a preset or a session. FxmeNet edits beside heavy
   sounds, with two processors joined through `INetPlugin`: events instead of
   states, an event overtaken by a state, the state after a pause.

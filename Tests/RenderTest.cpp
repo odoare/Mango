@@ -18,7 +18,9 @@
 */
 
 #include "../Source/PluginProcessor.h"
+#include "../Source/AppSettings.h"
 #include "../Source/Components/EffectPanel.h"
+#include "../Source/Components/SettingsPanel.h"
 #include "../Source/Dsp/Effects/PannerEffect.h"
 #include "../Source/Dsp/Effects/PlayerEffect.h"
 #include <set>
@@ -1628,6 +1630,36 @@ static void testNetEdits()
     wait (1500);
     CHECK (m->getStateChangeCount() == count + 1);
 
+    // The Player stopping with the host: the mirror sends its setting until
+    // the server says the same. Here both read the same one, so the server is
+    // first told a value, then the setting changes under it.
+    {
+        auto& setting = mng::playerStopsWithHost();
+        const bool before = setting.load();
+        setting.store (false);
+        telemetry();
+        wait (300);
+        takeEvents();
+
+        setting.store (true);                      // the mirror has not heard of it
+        wait (300);
+        events = takeEvents();
+        CHECK (! events.empty());
+        deliver (events);
+        setting.store (false);
+        telemetry();                               // the server holds what it was told
+        wait (300);
+        events = takeEvents();
+        CHECK (! events.empty());
+        deliver (events);
+        telemetry();
+        wait (150);
+        takeEvents();                              // one may have left before the answer
+        wait (300);
+        CHECK (takeEvents().empty());
+        setting.store (before);
+    }
+
     std::printf ("FxmeNet: edits as events beside heavy sounds.\n");
 }
 
@@ -1639,12 +1671,87 @@ struct FakePlayHead : juce::AudioPlayHead
     {
         PositionInfo info;
         info.setBpm (bpm);
-        info.setIsPlaying (true);
+        info.setIsPlaying (playing);
         info.setPpqPosition (ppq);
         return info;
     }
     double bpm = 100.0, ppq = 0.0;
+    bool playing = true;
 };
+
+/** The setting behind the gear: the Player is silent while the host is
+    stopped, and nothing else is. Sets the value of this process only, never
+    the user's file. */
+static void testStopWithHost()
+{
+    const auto file = makeBurstFile (2.0, "mango_stop_test.wav", true);
+    auto& setting = mng::playerStopsWithHost();
+    const bool before = setting.load();
+
+    MangoAudioProcessor p;
+    CHECK (setUpPlayer (p, file));
+    const int id = addFullBlock (p, 0);
+    CHECK (p.setBlockContent (0, id, "mark=8 dur=0.0625 rel=0"));
+    FakePlayHead playHead;
+    playHead.bpm = 120.0;
+    playHead.playing = false;
+    p.setPlayHead (&playHead);
+
+    setting.store (false);
+    CHECK (peakOf (render (p, 1.0, 0.0f), 0.0, 1.0) > 0.1f);     // as before
+    setting.store (true);
+    CHECK (peakOf (render (p, 1.0, 0.0f), 0.0, 1.0) == 0.0f);    // from the first sample
+
+    // The input passes, even where the Player replaces it.
+    setParam (p, "l0_play_pass", 0.0f);
+    CHECK (rmsOf (render (p, 1.0), 0.1, 0.9) > 0.7f);
+    setParam (p, "l0_play_pass", 1.0f);
+
+    // A bounce plays, and so does a host that says nothing.
+    p.setNonRealtime (true);
+    CHECK (peakOf (render (p, 1.0, 0.0f), 0.0, 1.0) > 0.1f);
+    p.setNonRealtime (false);
+    p.setPlayHead (nullptr);
+    CHECK (peakOf (render (p, 1.0, 0.0f), 0.0, 1.0) > 0.1f);
+    p.setPlayHead (&playHead);
+
+    // Playing, stopped, playing again from the start: the same sound.
+    p.prepareToPlay (kSampleRate, kBlockSize);
+    juce::AudioBuffer<float> buffer (2, kBlockSize);
+    juce::MidiBuffer midi;
+    auto run = [&] (bool playing, int numBlocks)
+    {
+        std::vector<float> out;
+        playHead.playing = playing;
+        for (int b = 0; b < numBlocks; ++b)
+        {
+            playHead.ppq = playing ? b * kBlockSize * playHead.bpm / (60.0 * kSampleRate) : 0.0;
+            buffer.clear();
+            p.processBlock (buffer, midi);
+            out.insert (out.end(), buffer.getReadPointer (0), buffer.getReadPointer (0) + kBlockSize);
+        }
+        return out;
+    };
+    const auto first = run (true, 40);
+    CHECK (peakOf (first, 0.0, 0.4) > 0.1f);
+    const auto stopped = run (false, 40);
+    CHECK (peakOf (stopped, 0.005, 0.4) == 0.0f);                // after a 3 ms fade
+    const auto again = run (true, 40);
+    float difference = 0.0f;
+    for (size_t i = 0; i < first.size(); ++i)
+        difference = juce::jmax (difference, std::abs (first[i] - again[i]));
+    CHECK (difference < 1.0e-6f);
+
+    // The Samples pane is heard all the same.
+    run (false, 4);
+    p.auditionSound (0, mng::MangoEngine::wholeSound);
+    CHECK (peakOf (run (false, 80), 0.0, 0.8) > 0.05f);
+
+    p.setPlayHead (nullptr);
+    setting.store (before);
+    file.deleteFile();
+    std::printf ("stop with the host: the Player alone falls silent.\n");
+}
 
 static void testHostSync()
 {
@@ -1997,6 +2104,11 @@ static void dumpEditorSnapshot (const juce::String& path)
         panel.setLookAndFeel (nullptr);
     }
 
+    {
+        mng::SettingsPanel settings (true);
+        writePng (settings, base.getSiblingFile (base.getFileNameWithoutExtension() + "_settings.png"));
+    }
+
     std::printf ("snapshots written next to %s\n", path.toRawUTF8());
 }
 
@@ -2031,6 +2143,7 @@ int main (int argc, char* argv[])
     testMissingParameters();
     testNetEdits();
     testHostSync();
+    testStopWithHost();
     testLiveWeightChange();
     testGateCurves();
     testAttRelSharing();

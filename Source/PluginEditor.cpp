@@ -51,6 +51,12 @@ MangoAudioProcessorEditor::MangoAudioProcessorEditor (MangoAudioProcessor& p)
     presetToggle.setTooltip ("Show / hide the preset browser");
     presetToggle.setButtonText (juce::String::fromUTF8 ("\xe2\x96\xbe"));   // down triangle
     gearButton.setAccent (theme::mangoYellow);
+    gearButton.setTooltip ("Settings");
+    gearButton.onClick = [this]
+    {
+        SettingsPanel::launch (gearButton, *this,
+                               processor.wrapperType != juce::AudioProcessor::wrapperType_Standalone);
+    };
     topBar.setRightControls ({ { &meters, mng::MeterStrip::kWidth },
                                { &presetBar, 230 },
                                { &presetToggle, 30 },

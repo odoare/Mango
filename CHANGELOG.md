@@ -21,6 +21,8 @@ here (`.github/changelog-notes.sh`).
 - **Samples pane**, over the lanes: up to eight sounds of 30 seconds, with
   markers found at their onsets and edited by hand. The sounds are saved in
   sessions and presets.
+- **Player stops with the DAW**, in the settings behind the gear: Player lanes
+  are silent while the DAW is stopped. Off by default, for every instance.
 
 ### Changed
 

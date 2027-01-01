@@ -163,12 +163,15 @@ public:
     /** `aux1`/`aux2` are the plugin's auxiliary stereo outputs, already
         cleared by the caller and sharing `buffer`'s sample indices; lanes
         running an AuxSend effect add into them. Either may be nullptr when
-        the host has that bus disabled. */
+        the host has that bus disabled. `playersStopWithHost`: Player lanes
+        are silent while the host says it is stopped (not when it says
+        nothing); the other effects go on. */
     void process (juce::AudioBuffer<float>& buffer,
                   const juce::Optional<juce::AudioPlayHead::PositionInfo>& position,
                   float dryWet,
                   juce::AudioBuffer<float>* aux1 = nullptr,
-                  juce::AudioBuffer<float>* aux2 = nullptr);
+                  juce::AudioBuffer<float>* aux2 = nullptr,
+                  bool playersStopWithHost = false);
 
     // ---- GUI polling (atomics published from the audio thread) ---------------
     //

@@ -9,6 +9,7 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include "ParamIDs.h"
+#include "AppSettings.h"
 #include <cstring>
 #include <functional>
 #include <limits>
@@ -23,7 +24,13 @@ namespace
     constexpr std::uint8_t sequencerEvent = 2;  // u32 generation, a gzipped tree: MangoSeq, MangoView
     constexpr std::uint8_t markersEvent = 3;    // u32 generation, u8 slot, f32 sensitivity, UTF-8 markers
 
-    // Said by the server: it understands the two above.
+    constexpr std::uint8_t stopWithHostEvent = 4;   // u8: 0 or 1
+
+    // Said by the server: whether its Player stops with the host (1: no,
+    // 2: yes; 0, a server from before: it cannot).
+    constexpr const char* stopsWithHost = "stopsWithHost";
+
+    // Said by the server: it understands events 2 and 3.
     constexpr const char* acceptsEdits = "acceptsEdits";
 
     // Above this (stored, in bytes) the sounds are not sent along with every
@@ -43,7 +50,8 @@ MangoAudioProcessor::MangoAudioProcessor()
                       .withInput  ("Input",  juce::AudioChannelSet::stereo(), true)
                       .withOutput ("Output", juce::AudioChannelSet::stereo(), true)
                       .withOutput ("Aux 1",  juce::AudioChannelSet::stereo(), false)
-                      .withOutput ("Aux 2",  juce::AudioChannelSet::stereo(), false))
+                      .withOutput ("Aux 2",  juce::AudioChannelSet::stereo(), false)),
+      stopSetting (playerStopsWithHost())
 {
     engine.bindParameters (apvts);
 
@@ -123,9 +131,16 @@ MangoAudioProcessor::MangoAudioProcessor()
             // Posted before the state this one was last given: already in it.
             if (r.u32() == netGeneration.load() && r.ok())
                 applyEdit (type, r);
+        }
+        else if (type == stopWithHostEvent)
+        {
+            const int stop = r.u8();
+            if (r.ok())
+                stopToldByMirror.store (stop != 0 ? 1 : 0);
         }                            // else from a newer version
     };
     net.telemetry().addScalar (acceptsEdits, [] { return 1.0f; });
+    net.telemetry().addScalar (stopsWithHost, [this] { return playersStopWithHost() ? 2.0f : 1.0f; });
 
     // FxmeNet: everything the editor reads from the processor that is not a
     // parameter. Names are stable: a mirror skips the ones it does not know.
@@ -288,10 +303,15 @@ void MangoAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
     // Input is metered before the engine runs — it processes `main` in place.
     feedMeter (MeterInput, main, numSamples, getMainBusNumInputChannels());
 
+    // The standalone application has no transport, yet says it is stopped. A
+    // bounce is never silenced, whatever the host says of its transport.
+    const bool stopWithHost = playersStopWithHost() && ! isNonRealtime()
+                           && wrapperType != wrapperType_Standalone;
+
     engine.process (main, getPlayHead() != nullptr ? getPlayHead()->getPosition()
                                                    : juce::Optional<juce::AudioPlayHead::PositionInfo>(),
                     apvts.getRawParameterValue (pid::drywet)->load(),
-                    auxPtr[0], auxPtr[1]);
+                    auxPtr[0], auxPtr[1], stopWithHost);
 
     feedMeter (MeterOutput, main, numSamples);
     for (int bus = 0; bus < 2; ++bus)
@@ -937,6 +957,13 @@ juce::uint64 MangoAudioProcessor::editSignature() const
 
 void MangoAudioProcessor::pollEditsForNet()
 {
+    if (const int applied = (int) std::lround (net.telemetry().scalar (stopsWithHost));
+        applied != 0 && applied != (stopSetting.load() ? 2 : 1))
+    {
+        const std::uint8_t event[] { stopWithHostEvent, (std::uint8_t) (stopSetting.load() ? 1 : 0) };
+        net.postEvent (event, sizeof (event));
+    }
+
     // What events carried, in full once the edits have paused (reportEdit).
     if (ticksToFullState > 0 && --ticksToFullState == 0)
         reportState();

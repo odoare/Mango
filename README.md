@@ -312,6 +312,16 @@ factory presets plus user presets saved as XML under the platform user-data
 folder (`.../Mango/Presets`). Presets carry the complete state, sequencer
 blocks and override strings included.
 
+**Settings**: the gear in the top bar opens them. They apply to every instance
+of Mango on the computer and are not part of a session or a preset.
+
+- *GUI size*: the window and everything in it, 50 to 200 %.
+- *Player stops with the DAW* (off by default): Player lanes are silent while
+  the DAW is stopped. The other effects still process the input, and the
+  Samples pane can still be listened to. Without it the sequencer goes on when
+  the DAW stops, and so do the sounds. The standalone application has no
+  transport, so it does not offer this setting.
+
 Everything responds live: turn a knob while a block is sounding and you hear
 it straight away, without the effect restarting or losing its place in the
 rhythm. Looping a section in your DAW replays it identically each time round.

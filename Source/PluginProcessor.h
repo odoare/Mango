@@ -275,6 +275,17 @@ private:
     void reportEdit (const std::vector<std::uint8_t>& event, bool fullStateLater);
     void applyEdit (std::uint8_t type, fxme::net::ByteReader&);   // on the server
 
+    // The Player stopping with the host is a setting of the machine the
+    // editor is on (AppSettings.h). The server says which it applies
+    // (telemetry), and the mirror sends its own until they agree.
+    bool playersStopWithHost() const noexcept
+    {
+        const int told = stopToldByMirror.load();
+        return told >= 0 ? told > 0 : stopSetting.load();
+    }
+    std::atomic<bool>& stopSetting;
+    std::atomic<int> stopToldByMirror { -1 };   // on the server; -1: not told
+
     std::atomic<std::uint32_t> netGeneration { 0 };
     int ticksToFullState = 0;
     juce::uint64 lastSequencerSignature = 0;

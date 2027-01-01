@@ -16,6 +16,9 @@
     The result is added to the lane's input; Pass scales the latter for as
     long as the block lasts (1: added, 0: replaced).
 
+    While sound is not allowed (setSoundAllowed: the host is stopped), the
+    hits go on unheard and the input passes untouched, after a short fade.
+
     Pitch and speed are independent in Stretch mode. In Tape mode they
     multiply into one reading speed, as on a tape.
 
@@ -209,7 +212,10 @@ public:
         nextHit = lastHit = 0.0;
         hitStart = hitLength = 0;
         started = false;
+        allowedGain = 0.0f;
     }
+
+    void setSoundAllowed (bool allowed) override { soundAllowed = allowed; }
 
     /** What was playing may be about to be freed. The engine refreshes the
         sounding block afterwards, which finds the slice again. */
@@ -289,6 +295,7 @@ public:
             nextHit = lastHit = 0.0;
             hitStart = hitLength = 0;
             started = false;
+            allowedGain = soundAllowed ? 1.0f : 0.0f;   // nothing sounds yet: no fade
         }
         else if (started)
         {
@@ -324,12 +331,15 @@ public:
             if ((double) pos >= nextHit && nextHit < (double) blockEnd)
                 startHit();
 
+            allowedGain = soundAllowed ? juce::jmin (1.0f, allowedGain + 1.0f / edge)
+                                       : juce::jmax (0.0f, allowedGain - 1.0f / edge);
+
             float l = 0.0f, r = 0.0f;
             const auto t = pos - hitStart;
             if (player.isPlaying() && t < hitLength)
             {
                 player.next (l, r);
-                const float g = gain * envelope ((float) t, (float) hitLength);
+                const float g = gain * allowedGain * envelope ((float) t, (float) hitLength);
                 l *= g;
                 r *= g;
             }
@@ -339,7 +349,7 @@ public:
             if (pass < 1.0f)
             {
                 const float depth = juce::jlimit (0.0f, 1.0f, juce::jmin ((float) (pos + 1), (float) (blockEnd - pos)) / edge);
-                through = 1.0f - (1.0f - pass) * depth;
+                through = 1.0f - (1.0f - pass) * depth * allowedGain;
             }
 
             for (int ch = 0; ch < numCh; ++ch)
@@ -430,6 +440,9 @@ private:
     int64_t pos = 0, hitStart = 0, hitLength = 0, blockEnd = 0;
     double  interval = 1.0, nextHit = 0.0, lastHit = 0.0;
     bool    started = false;
+
+    bool  soundAllowed = true;
+    float allowedGain  = 0.0f;   // follows it over kEdgeSeconds
 };
 
 } // namespace mng

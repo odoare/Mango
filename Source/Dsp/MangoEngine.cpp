@@ -438,7 +438,8 @@ void MangoEngine::process (juce::AudioBuffer<float>& buffer,
                            const juce::Optional<juce::AudioPlayHead::PositionInfo>& position,
                            float dryWet,
                            juce::AudioBuffer<float>* aux1,
-                           juce::AudioBuffer<float>* aux2)
+                           juce::AudioBuffer<float>* aux2,
+                           bool playersStopWithHost)
 {
     const int numSamples  = buffer.getNumSamples();
     const int numChannels = juce::jmin (buffer.getNumChannels(), dryBuffer.getNumChannels());
@@ -455,6 +456,13 @@ void MangoEngine::process (juce::AudioBuffer<float>& buffer,
         if (const auto sig = position->getTimeSignature())
             beatsPerBar = juce::jmax (1.0, (double) sig->numerator * 4.0 / (double) sig->denominator);
 
+    // Before anything enters a block: the Player fades on a change, not at
+    // the start of a block.
+    const bool hostPlaying = position && position->getIsPlaying();
+    const bool soundAllowed = ! playersStopWithHost || ! position || hostPlaying;
+    for (auto& lane : lanes)
+        lane.effects[(size_t) EffectType::Player]->setSoundAllowed (soundAllowed);
+
     if (pendingStart)
     {
         pendingStart = false;
@@ -462,7 +470,6 @@ void MangoEngine::process (juce::AudioBuffer<float>& buffer,
             lane.engine->start (lane.seq);
     }
 
-    const bool hostPlaying = position && position->getIsPlaying();
     if (hostPlaying && position->getPpqPosition())
     {
         // Follow the host timeline. On a jump (loop wrap, relocate) every

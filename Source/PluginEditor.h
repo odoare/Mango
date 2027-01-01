@@ -27,6 +27,7 @@
 #include "Components/PresetOverlay.h"
 #include "Components/ConfigPanel.h"
 #include "Components/SamplesPane.h"
+#include "Components/SettingsPanel.h"
 #include "Components/MeterStrip.h"
 #include "MangoVersion.h"   // generated: MANGO_VERSION_DISPLAY
 
@@ -72,11 +73,11 @@ private:
 
     // Top bar, left to right: the level meters, then the compact preset
     // strip and its toggle (the full browser covers the right column), then
-    // the gear (the GUI size, machine-wide).
+    // the gear (the machine-wide settings).
     mng::MeterStrip meters { processor };
     fxme::PresetBarComponent presetBar { processor.getPresetManager() };
     juce::TextButton presetToggle;
-    fxme::GuiScaleGearButton gearButton { mng::appProperties() };
+    fxme::GearButton gearButton;
     mng::PresetOverlay presetOverlay { processor.getPresetManager() };
     juce::Rectangle<int> rightColumnBounds;
 

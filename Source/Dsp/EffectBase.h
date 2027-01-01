@@ -166,6 +166,11 @@ public:
         thread). The previous snapshot is freed right after: let go of
         anything that points into it. nullptr: no pool. */
     virtual void setSamplePool (const PoolSnapshot* /*pool*/) {}
+
+    /** False while an effect that makes sound of its own must be silent: the
+        host is stopped and the user wants it so. Audio thread, before the
+        enters of each processBlock. */
+    virtual void setSoundAllowed (bool) {}
 };
 
 } // namespace mng
