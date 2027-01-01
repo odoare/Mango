@@ -22,6 +22,7 @@
 #include <FxmeTools/net/NetBridge.h>   // FxmeNet
 #include "Dsp/MangoEngine.h"
 #include "SamplePool.h"
+#include "Dsp/LaneGenerator.h"
 
 //==============================================================================
 class MangoAudioProcessor : public juce::AudioProcessor,
@@ -157,6 +158,18 @@ public:
         point at one a grid change or a config recall has since removed. */
     bool blockExists (int laneIndex, int blockId) const;
 
+    // ---- random lanes (message thread) ----------------------------------------
+
+    /** Draws blocks, override texts and knob positions for a lane, as asked.
+        The result is ordinary edits: the global seed has no hand in it, and
+        changes none of it afterwards. Blocks past the end of the grid stay. */
+    void generateLane (int laneIndex, const mng::LaneGeneratorSettings&, fxme::Random rng = {});
+
+    /** Takes back the last generateLane of that lane, then the one before.
+        Hand edits made since to what it had drawn go too. */
+    bool undoGenerate (int laneIndex);
+    bool canUndoGenerate (int laneIndex) const { return ! generateUndo[(size_t) laneIndex].empty(); }
+
     // ---- sequencer config bank (message thread) -------------------------------
     // A config is a snapshot of the sequencer setup stored in the state tree
     // (child "MangoBank"), NOT in parameters: only the `config` selector is
@@ -200,6 +213,15 @@ private:
 
     juce::ValueTree sequencersToTree() const;
     void sequencersFromTree (const juce::ValueTree& tree);
+
+    struct LaneSnapshot                      // what a generateLane replaced
+    {
+        bool hasBlocks = false;
+        std::vector<fxme::SeqBlock> blocks;
+        std::vector<std::pair<juce::RangedAudioParameter*, float>> knobs;
+    };
+    static constexpr size_t maxGenerateUndo = 50;
+    std::array<std::vector<LaneSnapshot>, (size_t) mng::numLanes> generateUndo;
 
     juce::ValueTree viewToTree() const;
     void viewFromTree (const juce::ValueTree& tree);

@@ -514,6 +514,111 @@ bool MangoAudioProcessor::blockExists (int laneIndex, int blockId) const
 }
 
 //==============================================================================
+void MangoAudioProcessor::generateLane (int laneIndex, const LaneGeneratorSettings& settings, fxme::Random rng)
+{
+    if (laneIndex < 0 || laneIndex >= numLanes || ! (settings.blocks || settings.overrides || settings.knobs))
+        return;
+
+    const auto type = (EffectType) (int) apvts.getRawParameterValue (pid::laneType (laneIndex))->load();
+    const auto prefix = pid::lanePrefix (laneIndex) + effectParamPrefix (type);
+    LaneSnapshot before;
+
+    // Knobs first: the overrides depend on the filter's mode.
+    if (settings.knobs)
+        for (auto* p : getParameters())
+            if (auto* param = dynamic_cast<juce::RangedAudioParameter*> (p);
+                param != nullptr && param->paramID.startsWith (prefix))
+            {
+                const auto suffix = param->paramID.substring (prefix.length());
+                if (! generatorMoves (suffix))
+                    continue;
+                before.knobs.emplace_back (param, param->getValue());
+                param->beginChangeGesture();
+                param->setValueNotifyingHost (randomPosition (*param, suffix, settings.knobAmount, rng));
+                param->endChangeGesture();
+            }
+
+    if (settings.blocks || settings.overrides)
+    {
+        LaneGeneratorContext context;
+        context.formantFilter = apvts.getRawParameterValue (pid::lanePrefix (laneIndex) + "flt_mode")->load() > 1.5f;
+        if (type == EffectType::Player)
+            for (int s = 0; s < numPoolSlots; ++s)
+                if (const auto info = samplePool.info (s); info.recording != nullptr)
+                    context.markers[(size_t) s] = info.markers.size();
+
+        auto text = [&]
+        {
+            return settings.overrides && rng.nextFloat() < settings.overrideShare
+                 ? randomOverrides (type, context, rng).toStdString() : std::string();
+        };
+
+        const juce::ScopedLock sl (engine.lock());
+        auto& seq = engine.sequencerFor (laneIndex);
+        before.hasBlocks = true;
+        before.blocks = seq.blocks();
+
+        if (settings.blocks)
+        {
+            for (const auto& b : before.blocks)
+                if (seq.isInRange (b))
+                    seq.removeBlock (b.id);
+
+            std::vector<std::string> texts;   // the repeats of a block have its text
+            for (const auto& b : fxme::generateRhythm (settings.rhythm, seq.getNumSteps(),
+                                                       1.0 / seq.getStepSizeBeats(), rng))
+            {
+                while ((int) texts.size() <= b.index)
+                    texts.push_back (text());
+                if (const int id = seq.addBlock (b.start, b.length); id >= 0)
+                    seq.setContent (id, texts[(size_t) b.index]);
+            }
+        }
+        else
+        {
+            for (const auto& b : before.blocks)
+                if (seq.isInRange (b))
+                    seq.setContent (b.id, text());
+        }
+    }
+    engine.rebuildOverrides();
+
+    auto& undo = generateUndo[(size_t) laneIndex];
+    if (undo.size() >= maxGenerateUndo)
+        undo.erase (undo.begin());
+    undo.push_back (std::move (before));
+    sendChangeMessage();   // the editor: the selected block may be gone
+}
+
+bool MangoAudioProcessor::undoGenerate (int laneIndex)
+{
+    if (laneIndex < 0 || laneIndex >= numLanes || ! canUndoGenerate (laneIndex))
+        return false;
+
+    const auto before = std::move (generateUndo[(size_t) laneIndex].back());
+    generateUndo[(size_t) laneIndex].pop_back();
+
+    for (const auto& [param, value] : before.knobs)
+    {
+        param->beginChangeGesture();
+        param->setValueNotifyingHost (value);
+        param->endChangeGesture();
+    }
+    if (before.hasBlocks)
+    {
+        const juce::ScopedLock sl (engine.lock());
+        auto& seq = engine.sequencerFor (laneIndex);
+        seq.clear();
+        for (const auto& b : before.blocks)   // with their ids, so they play the same draws
+            if (seq.addBlockWithId (b.id, b.startStep, b.endStep - b.startStep))
+                seq.setContent (b.id, b.content);
+    }
+    engine.rebuildOverrides();
+    sendChangeMessage();
+    return true;
+}
+
+//==============================================================================
 juce::ValueTree MangoAudioProcessor::viewToTree() const
 {
     juce::ValueTree tree ("MangoView");
@@ -580,6 +685,9 @@ void MangoAudioProcessor::sequencersFromTree (const juce::ValueTree& tree)
 {
     if (! tree.hasType ("MangoSeq"))
         return;
+
+    for (auto& undo : generateUndo)   // other blocks: nothing to go back to
+        undo.clear();
 
     {
         const juce::ScopedLock sl (engine.lock());

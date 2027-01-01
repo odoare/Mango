@@ -20,10 +20,13 @@
 #include "../Source/PluginProcessor.h"
 #include "../Source/AppSettings.h"
 #include "../Source/Components/EffectPanel.h"
+#include "../Source/Components/GeneratorPanel.h"
 #include "../Source/Components/SettingsPanel.h"
 #include "../Source/Dsp/Effects/PannerEffect.h"
 #include "../Source/Dsp/Effects/PlayerEffect.h"
+#include <map>
 #include <set>
+#include <tuple>
 #include <cstdio>
 #include <cmath>
 
@@ -2023,6 +2026,131 @@ static void testLoopJumpReenter()
 }
 
 //==============================================================================
+/** The dice of a lane: what it draws is valid, stays in its lane, and can be
+    taken back. */
+static void testLaneGenerator()
+{
+    MangoAudioProcessor p;
+    auto blocksOf = [&p] (int lane)
+    {
+        const juce::ScopedLock sl (p.engine.lock());
+        std::vector<std::tuple<int, int, int, std::string>> v;
+        for (const auto& b : p.engine.sequencerFor (lane).blocks())
+            v.emplace_back (b.id, b.startStep, b.endStep, b.content);
+        return v;
+    };
+    auto values = [&p]
+    {
+        std::map<juce::String, float> v;
+        for (auto* param : p.getParameters())
+            if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (param))
+                v[rp->paramID] = rp->getValue();
+        return v;
+    };
+
+    // Lane 1: two blocks in the window, one past its end.
+    {
+        const juce::ScopedLock sl (p.engine.lock());
+        auto& seq = p.engine.sequencerFor (1);
+        CHECK (seq.addBlockWithId (3, 0, 4));
+        CHECK (seq.addBlockWithId (7, 8, 2));
+        CHECK (seq.addBlockWithId (9, 20, 4));
+        seq.setContent (7, "dur=s8");
+    }
+    const auto otherId = addFullBlock (p, 0);
+    const auto other = blocksOf (0);
+    const auto before = blocksOf (1);
+    const auto knobsBefore = values();
+
+    // The blocks only.
+    mng::LaneGeneratorSettings settings;
+    settings.rhythm.repeatBeats = 2;
+    p.generateLane (1, settings, fxme::Random (1));
+    const auto first = blocksOf (1);
+    CHECK (first != before);
+    CHECK (std::get<0> (first.back()) == 9 && std::get<1> (first.back()) == 20);   // past the end: kept
+    for (size_t i = 0; i + 1 < first.size(); ++i)
+        CHECK (std::get<2> (first[i]) <= 16 && std::get<3> (first[i]).empty());
+    CHECK (blocksOf (0) == other && p.blockExists (0, otherId));
+    CHECK (values() == knobsBefore);
+
+    // Twice, and back twice.
+    p.generateLane (1, settings, fxme::Random (99999));
+    CHECK (blocksOf (1) != first);
+    CHECK (p.undoGenerate (1) && blocksOf (1) == first);
+    CHECK (p.undoGenerate (1) && blocksOf (1) == before);
+    CHECK (! p.canUndoGenerate (1) && ! p.undoGenerate (1));
+
+    // The texts only: the blocks stay, and every text parses.
+    settings.blocks = false;
+    settings.overrides = true;
+    settings.overrideShare = 1.0f;
+    for (int type = 0; type < mng::kNumEffectTypes; ++type)
+    {
+        setParam (p, "l1_type", (float) type);
+        for (int filterMode : { 0, 2 })
+        {
+            setParam (p, "l1_flt_mode", (float) filterMode);
+            for (int seed = 0; seed < 40; ++seed)
+            {
+                p.generateLane (1, settings, fxme::Random (seed * 7919));
+                CHECK (p.blockContent (1, 3).isNotEmpty() && p.blockContent (1, 7).isNotEmpty());
+                CHECK (! p.engine.blockHasParseError (1, 3) && ! p.engine.blockHasParseError (1, 7));
+                CHECK (p.blockContent (1, 9).isEmpty());
+            }
+        }
+    }
+    while (p.undoGenerate (1)) {}
+
+    // Repeats have the same texts.
+    settings.blocks = true;
+    settings.rhythm.repeatBeats = 2;
+    p.generateLane (2, settings, fxme::Random (5));
+    std::map<int, std::string> textAt;
+    for (const auto& b : blocksOf (2))
+        textAt[std::get<1> (b)] = std::get<3> (b);
+    for (const auto& [start, text] : textAt)
+        CHECK (start >= 8 || (textAt.count (start + 8) == 1 && textAt[start + 8] == text));
+
+    // The knobs only: those of this lane's effect, not its levels.
+    settings.blocks = settings.overrides = false;
+    settings.knobs = true;
+    settings.knobAmount = 0.2f;
+    for (int type = 0; type < mng::kNumEffectTypes; ++type)
+    {
+        setParam (p, "l1_type", (float) type);
+        const auto was = values();
+        const auto blocksWere = blocksOf (1);
+        p.generateLane (1, settings, fxme::Random (type + 1));
+        const juce::String prefix = juce::String ("l1_") + mng::effectParamPrefix ((mng::EffectType) type);
+        int moved = 0;
+        for (const auto& [id, value] : values())
+        {
+            if (value == was.at (id))
+                continue;
+            ++moved;
+            CHECK (id.startsWith (prefix) && mng::generatorMoves (id.substring (prefix.length())));
+            if (dynamic_cast<juce::AudioParameterChoice*> (p.apvts.getParameter (id)) == nullptr)
+                CHECK (std::abs (value - was.at (id)) < 0.23f);      // and the rounding to a step
+        }
+        CHECK (moved > 0);
+        CHECK (blocksOf (1) == blocksWere);
+        CHECK (p.undoGenerate (1));
+        for (const auto& [id, value] : values())
+            CHECK (std::abs (value - was.at (id)) < 1.0e-4f);
+    }
+
+    // Another state has other blocks: nothing to take back.
+    p.generateLane (1, settings);
+    juce::MemoryBlock state;
+    p.getStateInformation (state);
+    p.setStateInformation (state.getData(), (int) state.getSize());
+    CHECK (! p.canUndoGenerate (1));
+
+    std::printf ("lane generator: blocks, overrides, knobs and undo.\n");
+}
+
+//==============================================================================
 static void dumpEditorSnapshot (const juce::String& path)
 {
     MangoAudioProcessor p;
@@ -2107,6 +2235,8 @@ static void dumpEditorSnapshot (const juce::String& path)
     {
         mng::SettingsPanel settings (true);
         writePng (settings, base.getSiblingFile (base.getFileNameWithoutExtension() + "_settings.png"));
+        mng::GeneratorPanel generator (p, 0, mng::theme::busColour (0));
+        writePng (generator, base.getSiblingFile (base.getFileNameWithoutExtension() + "_generator.png"));
     }
 
     std::printf ("snapshots written next to %s\n", path.toRawUTF8());
@@ -2149,6 +2279,7 @@ int main (int argc, char* argv[])
     testAttRelSharing();
     testLaneCount();
     testMuteSolo();
+    testLaneGenerator();
     testPassRepeatability();
     testLoopJumpReenter();
 

@@ -23,6 +23,8 @@ here (`.github/changelog-notes.sh`).
   sessions and presets.
 - **Player stops with the DAW**, in the settings behind the gear: Player lanes
   are silent while the DAW is stopped. Off by default, for every instance.
+- **Random lanes.** The dice in a lane's header draws blocks, override texts and
+  knob positions for that lane, each with its switch, and undoes the last draws.
 - Click the background of a lane's header to show its knobs, without selecting a
   block. The header of the lane shown is lit.
 

@@ -25,6 +25,7 @@
 #include "../Dsp/DurationWeights.h"
 #include "BlockGraphics.h"
 #include "BlockVisual.h"
+#include "GeneratorPanel.h"
 #include "../Dsp/Effects/PannerEffect.h"      // panStateAt: the visual follows the DSP
 #include "../Dsp/Effects/DelayEffect.h"       // kMaxDelaySeconds / kMaxFeedback
 #include "../Dsp/Effects/QuantizerEffect.h"   // kMaxDownFactor
@@ -260,6 +261,14 @@ private:
             upButton.onClick   = [this] { rack.moveRow (row, -1); };
             downButton.onClick = [this] { rack.moveRow (row, +1); };
 
+            diceButton.setTooltip ("Random lane: blocks, overrides, knobs");
+            diceButton.onClick = [this]
+            {
+                rack.selectLane (laneIndex);   // what the dice moves is on show
+                GeneratorPanel::launch (diceButton, rack.processor, laneIndex, rack.colourOfLane (laneIndex));
+            };
+            addAndMakeVisible (diceButton);
+
             const auto prefix = pid::lanePrefix (laneIndex);
             setupToggle (muteButton, "M", juce::Colour (0xffd9b13a));
             setupToggle (soloButton, "S", juce::Colour (0xff9ac93c));
@@ -279,6 +288,7 @@ private:
         {
             const auto accent = rack.colourOfLane (laneIndex);
             theme::styleCombo (typeBox, accent);
+            diceButton.setAccent (accent.withMultipliedBrightness (0.75f));
             busButton.setColour (juce::TextButton::buttonOnColourId, accent);
             repaint();
         }
@@ -324,7 +334,9 @@ private:
             busButton.setBounds  (ms.removeFromTop (19).reduced (0, 1));
             r.removeFromRight (2);
 
-            typeBox.setBounds (r.withSizeKeepingCentre (r.getWidth(), 24));
+            auto middle = r.withSizeKeepingCentre (r.getWidth(), 24 + 4 + 18);
+            typeBox.setBounds (middle.removeFromTop (24));
+            diceButton.setBounds (middle.removeFromBottom (18).removeFromLeft (18));
         }
 
     private:
@@ -346,6 +358,7 @@ private:
         juce::ArrowButton upButton, downButton;
         MiniToggle muteButton, soloButton, busButton;
         juce::ComboBox typeBox;
+        DiceButton diceButton;
         std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> typeAtt;
         std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> muteAtt, soloAtt, busAtt;
     };

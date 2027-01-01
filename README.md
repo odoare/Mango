@@ -120,6 +120,27 @@ and a step count (1–64). Blocks are edited directly on the strips:
 
 On macOS use Cmd where the table says Ctrl.
 
+### Random lanes
+
+The **dice** in a lane's header opens the random generator for that lane. Each
+part has its switch; **Generate** draws those that are on, as often as you like,
+and **Undo** goes back one draw at a time.
+
+- *Blocks* replaces the lane's blocks. *Density* is how much of the lane is
+  covered, *Min* and *Max* the lengths in steps, *On beat* how much the blocks
+  keep to the strong steps. *Repeat* draws a short pattern and repeats it along
+  the lane.
+- *Overrides* writes a text with one or two keys that suit the effect
+  (`dur=s16 rel=0.40` on a Gater, `snd=2 mark=5` on a Player) in some of the
+  blocks. It replaces the text they had.
+- *Knobs* moves the effect's knobs around where they are, by at most the amount
+  given. Levels (mix, gain, sends, passthrough) and the Std knobs stay.
+
+The result is ordinary blocks, texts and knob positions, to edit as you like.
+The Seed knob does not change them; it re-rolls what plays inside the blocks, as
+ever. The settings of the generator are shared by all lanes and remembered on
+the computer.
+
 Moving and both copy gestures work across lanes. An override string is only
 text, and a key an effect does not use is simply ignored, so it can go
 anywhere. A whole block carries that text as its meaning, so moving or copying

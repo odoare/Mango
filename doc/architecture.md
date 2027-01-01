@@ -121,6 +121,7 @@ Source/
     BlockGraphics.h           per-effect visuals drawn inside blocks (see §7)
     EffectPanel.h             generic (lane × type) control panel, all pre-built
     SamplesPane.h             the sample pool on screen, over the lanes (§7)
+    GeneratorPanel.h          the dice of a lane's header and its popup (§4, "Random lanes")
     SettingsPanel.h           what the gear opens (GUI size, Player stops with the DAW)
     BlockTextPanel.h          override-string TextEditor (red outline on parse error)
   Assets/logo686.png          FX-Mechanics logo (BinaryData)
@@ -272,6 +273,17 @@ none/parse error), `isReEnter`.
   its row is hidden.
   The two panels are mutually exclusive in both directions, so the stored
   pair can never disagree.
+- **Random lanes** (`generateLane`, `undoGenerate`): one-off edits of a lane,
+  by the dice of its header. The blocks come from FxmeTools core
+  (`midi/RhythmGenerator.h`), the override texts and knob positions from
+  `Dsp/LaneGenerator.h` (ranges per effect: extend `randomOverrides` and
+  `effectParamPrefix` with a new effect). They do not draw from the global
+  seed: turning it would then have to rewrite blocks edited by hand.
+  Blocks past the end of the grid are kept. Each lane has its own undo, 50
+  deep, holding only what the draw replaced; `sequencersFromTree` (session,
+  preset, config recall) empties them all. Nothing of it is saved. Under
+  FxmeNet it runs in the mirror, and its edits travel as any other. The popup's
+  settings are machine-wide (`generate…` in the settings file).
 - **Sample pool** (`SamplePool samplePool`): eight sounds of at most 30 s
   (longer files are cut), with their markers, shared by all lanes and all
   configs. The Player effect plays them, and the pane's audition.
@@ -805,6 +817,8 @@ umbrella `FxmeTools/FxmeTools.h` (module v0.0.3):
   retrigger period, `snd`/`mark`/`pitch`/`speed`/`gain`/`pass`, no hit at the
   block's end, repeatability, and the proportions of the sound draw. Silence
   while the host is stopped, when asked.
+  The lane generator: every text it writes parses, for every effect; only the
+  lane's effect moves; undo; blocks past the grid's end.
   Parameters missing from a preset or a session. FxmeNet edits beside heavy
   sounds, with two processors joined through `INetPlugin`: events instead of
   states, an event overtaken by a state, the state after a pause.
@@ -989,9 +1003,8 @@ same care as any module change (and benefit every project).
   stops against neighbours; dragging past one should displace/swap it, and a
   block should be able to travel the whole lane. **FxmeTools.**
 - **Shrink / expand selected blocks** by a step, from keys or buttons.
-- **Randomise fill**: one lane or all lanes, with a density control. Fits
-  Mango's seeded-randomness identity; must stay deterministic (draw from the
-  seed, not from `rand()`), so it belongs with the `detrand` machinery.
+- ~~**Randomise fill**~~ **Done**, one lane at a time, as a one-off edit
+  rather than a draw from the seed (§4, "Random lanes").
 
 ### 13.3 Parameter entry
 
