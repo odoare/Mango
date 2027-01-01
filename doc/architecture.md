@@ -267,8 +267,9 @@ none/parse error), `isReEnter`.
   touch it — loading a sound must not rearrange someone's GUI. The editor
   writes it from `selectBlock` / `showConfigs` / `showPresets` and applies
   it in `restoreView()` (constructor + every ChangeBroadcaster callback),
-  which drops a selection whose block no longer exists (`blockExists`, plus
-  a visible-row check) after a grid change, config recall or preset load.
+  which drops a selected block that no longer exists (`blockExists`) after a
+  grid change, config recall or preset load. Its lane stays selected, unless
+  its row is hidden.
   The two panels are mutually exclusive in both directions, so the stored
   pair can never disagree.
 - **Sample pool** (`SamplePool samplePool`): eight sounds of at most 30 s
@@ -621,7 +622,10 @@ explains the override language. New effect types must add a `helpFor` case.
   matching is whole-token, since `att`/`attcurve`, `amp`/`damp` and
   `mode`/`model` are substrings of each other.
 - **Selection flow**: rubber `onBlockSelected(lane, id)` → editor deselects
-  other rubbers, shows `panels[lane][currentType]`, loads block text. A 10 Hz
+  other rubbers, shows `panels[lane][currentType]`, loads block text. A lane
+  can be selected without a block (id -1): by a click on the background of its
+  header (`LaneRackComponent::selectLane`), or when its block is deselected.
+  `setSelectedLane` lights the header. A 10 Hz
   editor timer follows lane-type changes; processor ChangeBroadcaster resets
   everything after state loads.
 - `fxme::TextEntryFocusFixer` (declared last in the editor): Linux focus

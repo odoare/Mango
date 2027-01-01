@@ -23,6 +23,8 @@ here (`.github/changelog-notes.sh`).
   sessions and presets.
 - **Player stops with the DAW**, in the settings behind the gear: Player lanes
   are silent while the DAW is stopped. Off by default, for every instance.
+- Click the background of a lane's header to show its knobs, without selecting a
+  block. The header of the lane shown is lit.
 
 ### Changed
 

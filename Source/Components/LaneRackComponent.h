@@ -99,7 +99,7 @@ public:
         startTimerHz (30);
     }
 
-    /** (laneIndex identity, blockId or -1) */
+    /** (laneIndex identity, blockId or -1: the lane alone) */
     std::function<void (int, int)> onBlockSelected;
     /** A block's string changed from the rubber: cleared (alt-right-click),
         or copied in from another block (ctrl-drag, ctrl-shift-drag, ctrl-D). */
@@ -133,6 +133,17 @@ public:
         deselectAllExcept (laneIndex);
         if (laneIndex >= 0 && laneIndex < numLanes)
             rows[(size_t) laneIndex].rubber->selectBlock (blockId);
+    }
+
+    /** The lane whose panel is shown, -1 for none: its header is lit, since a
+        lane can be selected without a block. */
+    void setSelectedLane (int laneIndex)
+    {
+        if (laneIndex == selectedLane)
+            return;
+        selectedLane = laneIndex;
+        for (auto& row : rows)
+            row.header->repaint();
     }
 
     void paint (juce::Graphics& g) override
@@ -281,8 +292,21 @@ private:
 
         void paint (juce::Graphics& g) override
         {
-            g.setColour (rack.colourOfLane (laneIndex));
+            const auto accent = rack.colourOfLane (laneIndex);
+            if (rack.selectedLane == laneIndex)
+            {
+                g.setColour (accent.withAlpha (0.18f));
+                g.fillRoundedRectangle (getLocalBounds().toFloat(), 2.0f);
+            }
+            g.setColour (accent);
             g.fillRoundedRectangle (getLocalBounds().removeFromLeft (5).toFloat(), 2.0f);
+        }
+
+        /** On the background, beside the controls: selects the lane. */
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            if (! e.mods.isPopupMenu())
+                rack.selectLane (laneIndex);
         }
 
         void resized() override
@@ -576,6 +600,19 @@ private:
         rows[(size_t) g.laneIndex].rubber->repaint();
     }
 
+    /** A click on a lane's header. In the lane already selected, its block
+        stays selected. */
+    void selectLane (int laneIndex)
+    {
+        // As a click on a block does; a block text being typed is committed.
+        rows[(size_t) laneIndex].rubber->grabKeyboardFocus();
+        if (laneIndex == selectedLane)
+            return;
+        deselectAllExcept (laneIndex);
+        if (onBlockSelected)
+            onBlockSelected (laneIndex, -1);
+    }
+
     /** Re-derives lane -> (bus, position-in-bus) from the engine; true if
         anything changed and the rack needs recolouring. */
     bool refreshBusCache()
@@ -602,6 +639,7 @@ private:
     std::array<Row, numLanes> rows;   // indexed by lane identity
     std::array<int, numLanes> busOfLane {};     // cached lane -> bus map
     std::array<int, numLanes> depthOfLane {};   // cached lane -> position in its bus
+    int selectedLane = -1;
     int visualTick  = 0;
     int visibleRows = numLanes;       // cached view of the numlanes parameter
 

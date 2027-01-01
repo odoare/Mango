@@ -233,6 +233,7 @@ void MangoAudioProcessorEditor::selectBlock (int laneIndex, int blockId)
     selectedBlock = blockId;
     processor.view().selectedLane  = laneIndex;
     processor.view().selectedBlock = blockId;
+    rack.setSelectedLane (laneIndex);
     refreshVisiblePanel();
     refreshBlockText();
 }
@@ -352,14 +353,11 @@ void MangoAudioProcessorEditor::restoreView()
     samplesPane.refresh();   // the slot shown may be another one
 
     // The stored block may be gone (grid shrink, config recall, a preset
-    // with different blocks): fall back to no selection rather than
-    // pointing the text field at nothing.
-    const bool valid = processor.blockExists (v.selectedLane, v.selectedBlock)
-                    && processor.engine.rowOfLane (v.selectedLane)
-                           < processor.engine.visibleLaneCount();
-
-    const int lane  = valid ? v.selectedLane  : -1;
-    const int block = valid ? v.selectedBlock : -1;
+    // with different blocks), or there was none: its lane alone is selected
+    // then, if it is still shown.
+    const int row = processor.engine.rowOfLane (v.selectedLane);
+    const int lane  = row >= 0 && row < processor.engine.visibleLaneCount() ? v.selectedLane : -1;
+    const int block = processor.blockExists (lane, v.selectedBlock) ? v.selectedBlock : -1;
 
     rack.showSelection (lane, block);
     selectBlock (lane, block);

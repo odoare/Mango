@@ -92,7 +92,9 @@ watch a delay's block picture change to confirm it is getting them.
    play (the lane's effect fires while the playhead is inside it).
 3. **Click the block to select it** (highlighted): the right column shows that
    lane's effect knobs, and the *block overrides* field at the bottom lets you
-   retune this one block with a line of text (see below).
+   retune this one block with a line of text (see below). Click the background
+   of a lane's header (at the left, around its controls) to show the lane's
+   knobs without selecting a block; the header of the lane shown is lit.
 4. Change a lane's effect with the **dropdown** in its header; reorder lanes
    with the **▲▼ arrows** (order is the processing chain); use **M**/**S** to
    mute/solo.
