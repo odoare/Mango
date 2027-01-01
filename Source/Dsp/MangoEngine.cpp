@@ -18,6 +18,7 @@
 #include "Effects/FreezeEffect.h"
 #include "Effects/AuxSendEffect.h"
 #include "Effects/PannerEffect.h"
+#include "Effects/PlayerEffect.h"
 
 namespace mng
 {
@@ -39,6 +40,7 @@ namespace
             case EffectType::Freeze:     return std::make_unique<FreezeEffect>();
             case EffectType::AuxSend:    return std::make_unique<AuxSendEffect>();
             case EffectType::Panner:     return std::make_unique<PannerEffect>();
+            case EffectType::Player:     return std::make_unique<PlayerEffect>();
         }
         return nullptr;
     }
@@ -59,6 +61,7 @@ namespace
             case EffectType::Freeze:     static_cast<FreezeEffect&>     (fx).bindParameters (apvts, prefix); break;
             case EffectType::AuxSend:    static_cast<AuxSendEffect&>    (fx).bindParameters (apvts, prefix); break;
             case EffectType::Panner:     static_cast<PannerEffect&>     (fx).bindParameters (apvts, prefix); break;
+            case EffectType::Player:     static_cast<PlayerEffect&>     (fx).bindParameters (apvts, prefix); break;
         }
     }
 }
@@ -116,6 +119,7 @@ void MangoEngine::addLaneParameters (std::vector<std::unique_ptr<juce::RangedAud
         FreezeEffect::addParameters     (params, prefix, nameP);
         AuxSendEffect::addParameters    (params, prefix, nameP);
         PannerEffect::addParameters     (params, prefix, nameP);
+        PlayerEffect::addParameters     (params, prefix, nameP);
     }
 }
 
@@ -364,6 +368,17 @@ void MangoEngine::setSamplePool (std::shared_ptr<const PoolSnapshot> next)
         auditioned = nullptr;
         auditionSlot = -1;
     }
+
+    // The Player lanes let go of what left, and their sounding blocks look
+    // for their slice again at the next process().
+    for (auto& lane : lanes)
+    {
+        for (auto& fx : lane.effects)
+            fx->setSamplePool (pool.get());
+        if (lane.currentType == (int) EffectType::Player)
+            noteLaneParamsChanged (lane.laneIndex);
+    }
+
     // `next` holds the previous snapshot: a parameter, it is destroyed after
     // the lock is released.
 }

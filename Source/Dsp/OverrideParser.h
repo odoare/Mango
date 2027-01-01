@@ -135,6 +135,7 @@ enum class OvKey
     W4, W8, W16, W32, Wstr, Wtrip, Wdot,   // duration probability weights
     W64,                                   // ...appended, not grouped: this enum
                                            // extends at the tail only (see §10)
+    Snd, Mark, Pitch, Speed,               // player: which slice, and how it is played
     Count
 };
 
@@ -145,7 +146,8 @@ namespace detail
         "bits", "down", "drive", "bias", "sag", "mix", "model", "mode", "fade", "amp", "width", "gain",
         "aux1", "aux2", "pass", "glide",
         "w4", "w8", "w16", "w32", "wstr", "wtrip", "wdot",
-        "w64"
+        "w64",
+        "snd", "mark", "pitch", "speed"
     };
 
     /** constexpr string equality, so tables of keys can be checked against

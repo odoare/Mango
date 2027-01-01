@@ -19,13 +19,13 @@
 namespace mng
 {
 
-enum class EffectType { Gater = 0, Grain, Delay, Distortion, FilterEnv, Quantizer, RingMod, Reverser, Freeze, AuxSend, Panner };
+enum class EffectType { Gater = 0, Grain, Delay, Distortion, FilterEnv, Quantizer, RingMod, Reverser, Freeze, AuxSend, Panner, Player };
 
-inline constexpr int kNumEffectTypes = 11;
+inline constexpr int kNumEffectTypes = 12;
 
 inline const juce::StringArray& effectTypeNames()
 {
-    static const juce::StringArray names { "Gater", "Grain", "Delay", "Dist", "Filter", "Quant", "Ring", "Rev", "Freeze", "Aux", "Pan" };
+    static const juce::StringArray names { "Gater", "Grain", "Delay", "Dist", "Filter", "Quant", "Ring", "Rev", "Freeze", "Aux", "Pan", "Player" };
     return names;
 }
 

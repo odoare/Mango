@@ -99,9 +99,10 @@ Every other key is in the same unit as its knob.
 | `drive` | distortion drive | 0–40 (dB) |
 | `bias` | distortion bias | 0–0.5 |
 | `sag` | supply sag | 0–1 |
-| `gain` | distortion output gain | −24 to +24 (dB) |
+| `gain` | distortion output gain, player level | −24 to +24 (dB) |
 | `mode` | filter mode | 0 Lowpass · 1 Highpass · 2 Formant |
 | `mode` | panner mode | 0 `Cycle ->` · 1 `Cycle <-` · 2 `Cycle <->` · 3 Random |
+| `mode` | player mode | 0 Stretch · 1 Tape |
 | `q` | filter resonance | 0.3–12 |
 | `f0` `f1` | start / end frequency | filter 20–20000, ring 0.5–10000 (Hz) |
 | `v0` `v1` | start / end vowel | `a` `e` `i` `o` `u` |
@@ -111,12 +112,16 @@ Every other key is in the same unit as its knob.
 | `fade` | reverser seam fade | 0–0.5 |
 | `width` | freeze stereo width | 0–1 (1 wide, 0 mono) |
 | `aux1` `aux2` | aux send levels | 0–1 |
-| `pass` | aux main passthrough | 0–1 (this is the aux send's mix) |
+| `pass` | aux main passthrough, player input passthrough | 0–1 |
 | `glide` | panner travel time | 0–1 = fraction of a step |
+| `snd` | player: which sound | 1–8 (its slot in the Samples pane) |
+| `mark` | player: which marker | 1 and up, as numbered in the pane (past the last one: the last) |
+| `pitch` | player pitch | −24 to +24 (semitones) |
+| `speed` | player speed | 0.25–4 (1 as recorded) |
 | `w4` `w8` `w16` `w32` `w64` | duration weights | 0–1 each |
 | `wstr` `wtrip` `wdot` | straight / triplet / dotted weights | 0–1 each |
 
-`mode` means different things on the filter and the panner (each lane only
+`mode` means different things on the filter, the panner and the player (each lane only
 sees its own).
 
 ## Which effect reads what
@@ -134,6 +139,7 @@ sees its own).
 | Freeze | `mix width` + weights |
 | Aux | `dur att rel attcurve relcurve aux1 aux2 pass` + weights |
 | Pan | `dur mode glide mix` + weights |
+| Player | `snd mark pitch speed mode dur att rel attcurve relcurve gain pass` + weights |
 
 *weights* = `w4 w8 w16 w32 w64 wstr wtrip wdot`
 
@@ -169,6 +175,8 @@ f0=midifreq2 q=8                 filter: ring the second note of the chord
 bits=3 down=8 mix=0.7            quant: crunchy, blended back
 pass=0 aux1=1                    aux: send this block away from the main mix
 mode=3 glide=0                   panner: random, hard jumps
+snd=2 mark=5 dur=t16             player: a given slice, in sixteenth triplets
+pitch=-12 speed=1 pass=0         player: an octave down, in place of the input
 w4=1 wdot=1                      freeze: re-capture every dotted quarter
 dur=t8 fb=0.5                    delay: eighth-note triplet repeats
 dur=1.5s mix=1                   gater: pinned to 1.5 s, whatever the tempo

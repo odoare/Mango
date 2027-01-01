@@ -129,6 +129,8 @@ inline float overrideDurSeconds (const BlockContext& ctx, OvKey key, float fallb
     return fallbackSeconds;
 }
 
+struct PoolSnapshot;   // PoolSnapshot.h; only the Player looks inside
+
 class EffectBase
 {
 public:
@@ -158,6 +160,12 @@ public:
         effect that doesn't send simply ignores them. Audio thread. */
     virtual void setAuxBuffers (juce::AudioBuffer<float>* /*aux1*/,
                                 juce::AudioBuffer<float>* /*aux2*/) {}
+
+    /** The sample pool changed: called for every effect of every lane, under
+        the engine lock (so never during process(), but not on the audio
+        thread). The previous snapshot is freed right after: let go of
+        anything that points into it. nullptr: no pool. */
+    virtual void setSamplePool (const PoolSnapshot* /*pool*/) {}
 };
 
 } // namespace mng

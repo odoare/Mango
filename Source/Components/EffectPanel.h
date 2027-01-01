@@ -22,6 +22,7 @@
 #include "../ParamIDs.h"
 #include "../Dsp/EffectTypes.h"
 #include "../Dsp/DurationWeights.h"
+#include "../Dsp/PoolSnapshot.h"
 
 namespace mng
 {
@@ -150,6 +151,28 @@ public:
                 addKnob (prefix + "pan_mix", "Mix", &primaryKnobs, false, 0.0, true);
                 addWeights (prefix + "pan_", true);
                 break;
+
+            case EffectType::Player:   // the densest panel: its own layout, see layoutPlayer()
+                addCombo (prefix + "play_mode", "Mode");
+                addCombo (prefix + "play_end", "Until");
+                addKnob (prefix + "play_pitch", "Pitch", nullptr, true, 0.0, true);
+                addKnob (prefix + "play_pitchstd", "Pit Std", nullptr, false, 0.0, true);
+                addKnob (prefix + "play_speed", "Speed", nullptr, true, 1.0, true);
+                addKnob (prefix + "play_speedstd", "Spd Std", nullptr, false, 0.0, true);
+                addKnob (prefix + "play_att", "Attack", nullptr, false, 0.0, true);
+                addKnob (prefix + "play_attstd", "Att Std", nullptr, false, 0.0, true);
+                addKnob (prefix + "play_rel", "Release", nullptr, false, 0.0, true);
+                addKnob (prefix + "play_relstd", "Rel Std", nullptr, false, 0.0, true);
+                addKnob (prefix + "play_attcurve", "Att Cv", nullptr, true, 0.5, true);
+                addKnob (prefix + "play_attcurvestd", "ACv Std", nullptr, false, 0.0, true);
+                addKnob (prefix + "play_relcurve", "Rel Cv", nullptr, true, 0.5, true);
+                addKnob (prefix + "play_relcurvestd", "RCv Std", nullptr, false, 0.0, true);
+                for (int s = 1; s <= numPoolSlots; ++s)
+                    addKnob (prefix + "play_s" + juce::String (s), juce::String (s), &soundKnobs, false, 0.0, true);
+                addKnob (prefix + "play_gain", "Gain dB", &primaryKnobs, true, 0.0, true);
+                addKnob (prefix + "play_pass", "Pass", &primaryKnobs, false, 0.0, true);
+                addWeights (prefix + "play_", true);
+                break;
         }
 
         theme::styleInfo (info, accent);
@@ -181,6 +204,13 @@ public:
                         juce::Justification::centredLeft);
         }
 
+        if (! soundKnobs.empty())
+        {
+            g.setColour (accent.withAlpha (0.7f));
+            g.setFont (juce::Font (juce::FontOptions (12.0f)));
+            g.drawText ("sound probabilities", soundsLabelArea, juce::Justification::centredLeft);
+        }
+
         // The override-language keywords this effect understands, as a
         // reference for the block text entry below.
         if (! keywordsArea.isEmpty())
@@ -192,7 +222,8 @@ public:
                         juce::Justification::centredLeft);
             g.setColour (accent.withAlpha (0.85f));
             g.setFont (juce::Font (juce::FontOptions (12.5f)));
-            g.drawFittedText (keywords, area, juce::Justification::topLeft, 3);
+            g.drawFittedText (keywords, area, juce::Justification::topLeft,
+                              type == EffectType::Player ? 4 : 3);
         }
     }
 
@@ -211,6 +242,12 @@ public:
                                              juce::jmax (0, titleRow.getWidth() - theme::infoSize)));
         info.setBounds (titleRow.removeFromLeft (theme::infoSize)
                                 .withSizeKeepingCentre (theme::infoSize, theme::infoSize));
+
+        if (type == EffectType::Player)
+        {
+            layoutPlayer (r);
+            return;
+        }
 
         for (auto& c : combos)
         {
@@ -271,7 +308,7 @@ public:
         if (accent == newAccent)
             return;
         accent = newAccent;
-        for (auto* list : { &knobs, &weightKnobs, &primaryKnobs })
+        for (auto* list : { &knobs, &weightKnobs, &soundKnobs, &primaryKnobs })
             for (auto& k : *list)
                 theme::styleKnob (*k.slider, k.slider->getName(), accent);
         for (auto& c : combos)
@@ -302,6 +339,7 @@ private:
             case EffectType::Freeze:     return "mix width\n" + weights;
             case EffectType::AuxSend:    return "dur att rel attcurve relcurve aux1 aux2 pass\n" + weights;
             case EffectType::Panner:     return "dur mode glide mix\n" + weights;
+            case EffectType::Player:     return "snd mark pitch speed mode dur att rel attcurve relcurve gain pass " + weights;
         }
         return {};
     }
@@ -455,6 +493,27 @@ private:
                        "Glide is how much of a step is spent travelling to the new "
                        "position. At 0 the jumps are instant and will click on "
                        "anything but silence." + drawn;
+
+            case EffectType::Player:
+                return "Plays the sounds of the Samples pane, from their markers.\n\n"
+                       "Each block picks one sound, by the sound probabilities, "
+                       "and one of its markers, all as likely. It then plays "
+                       "that same slice again and again at the drawn rate until "
+                       "the block ends. Empty slots are never picked.\n\n"
+                       "Until says where a slice stops when nothing stops it "
+                       "sooner: at the next marker, or at the end of the "
+                       "sound.\n\n"
+                       "Pitch is in semitones. In Stretch mode Pitch and Speed "
+                       "are independent; in Tape mode they add up, as when a "
+                       "tape runs faster.\n\n"
+                       "Attack and Release are fractions of each hit. Every Std "
+                       "knob makes each block draw its own value around the "
+                       "knob beside it; within a block all hits are the same.\n\n"
+                       "The sound is added to what comes into the lane. Pass is "
+                       "how much of that input goes on: 1 all of it, 0 the "
+                       "block replaces it.\n\n"
+                       "In a block, snd=2 mark=5 asks for a given slice "
+                       "(numbered as in the Samples pane)." + drawn;
         }
         return {};
     }
@@ -584,16 +643,41 @@ private:
         }
     }
 
+    /** Mode and Until on one row, six mean/std pairs, the eight sounds, the
+        eight duration weights; Gain and Pass beside the block keys. */
+    void layoutPlayer (juce::Rectangle<int> r)
+    {
+        auto row = r.removeFromTop (22);
+        combos[0].label.setBounds (row.removeFromLeft (38));
+        combos[0].box.setBounds (row.removeFromLeft (84));
+        row.removeFromLeft (6);
+        combos[1].label.setBounds (row.removeFromLeft (36));
+        combos[1].box.setBounds (row);
+        r.removeFromTop (3);
+
+        layoutKnobPairs (knobs, r, 6, 42);
+        soundsLabelArea = r.removeFromTop (16);
+        layoutKnobRow (soundKnobs, r, numPoolSlots, 36);
+        weightsLabelArea = r.removeFromTop (16);
+        layoutKnobRow (weightKnobs, r, fxme::kNumNoteBases + fxme::kNumNoteMods, 36);
+
+        keywordsArea = r.removeFromBottom (juce::jmin (72, r.getHeight())).reduced (2, 0);
+        constexpr int box = 48;
+        auto primary = keywordsArea.removeFromRight (2 * box).withSizeKeepingCentre (2 * box, box);
+        for (auto& k : primaryKnobs)
+            k.slider->setBounds (primary.removeFromLeft (box).reduced (2));
+    }
+
     juce::AudioProcessorValueTreeState& apvts;
     const int        laneIndex;
     const EffectType type;
     juce::Colour     accent;   // follows the lane's bus (setAccent)
     juce::String     title;
 
-    std::vector<Knob>  knobs, weightKnobs, primaryKnobs;   // primaryKnobs: Mix/Amount/aux sends, by the block-keys text
+    std::vector<Knob>  knobs, weightKnobs, soundKnobs, primaryKnobs;   // primaryKnobs: Mix/Amount/aux sends, by the block-keys text
     std::deque<Combo>  combos;
     fxme::InfoButton   info;
-    juce::Rectangle<int> weightsLabelArea, keywordsArea;
+    juce::Rectangle<int> weightsLabelArea, soundsLabelArea, keywordsArea;
     juce::String keywords;   // the keys this effect reads
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (EffectPanel)

@@ -52,6 +52,7 @@ patterns), FxmeFX (Tube saturation origin), Gloubiboulga (formant origin).
   | Freeze | spectral freeze (`fxme::SpectralFreezeMulti` — Mango's effect is only the APVTS adapter; WDL FFT): captures one 2048-sample window at block entry (passed through while recording, so blocks shorter than ~43 ms stay dry), then random-phase resynthesis of its magnitude spectrum — Hann/75% OLA, one iFFT per 512-sample hop (4 at the capture→wash switch) — sustains a static wash; phases keyed on (seed, lane, block, channel), the frame counter running across retriggers, so passes reproduce and the two channels decorrelate into a wide image. **Retrigger**: `frz_` weights (default straight 1/4) draw a grid on which the wash is re-captured from a rolling input history (seamless — `SpectralFreeze::retrigger` keeps the wash playing and swaps the spectrum, the OLA crossfading it); a boundary at/after the block end never fires, so a block ≤ the interval is a single capture (old sessions unchanged). The wash's mix fades to 0 over the block's last ~10 ms (`ctx.blockLengthSamples`) so the end returns to dry without a click. `frz_width` blends the two wet channels (L' = a·L + b·R, mirrored, a:b = (1/2+w/2):(1/2−w/2) normalised to a²+b²=1 — equal power over the sweep since the washes are incoherent: 1 wide, 0 mono) | `frz_mix`, `frz_width`, `frz_` 8 weights |
   | Aux | rhythmic aux send: the gater's draw/envelope/curves verbatim, but the shaped signal is *added* to the plugin's two aux stereo outputs (`aux_send1`/`aux_send2`) instead of being cut, while the main path is scaled by a flat `aux_pass` (1 = transparent, a send on top; 0 = the block leaves the main chain). The tap is the bus signal at the lane's position, before the bus volume/pan. Aux buffers arrive via `EffectBase::setAuxBuffers`, set by the engine once per processBlock; nullptr = that bus is disabled in the host and the send is dropped | `aux_`: 8 weights, `att`, `rel`, `attcurve`, `relcurve`, `send1`, `send2`, `pass` |
   | Pan | rhythmic panner: the gater's clock (same weighted draw), but each step lands on one of three positions -1/0/+1 rather than alternating two gains. `pan_mode` picks the sequence — `Cycle ->` (left, centre, right, period 3), `Cycle <-` (its mirror), `Cycle <->` (left, centre, right, centre: period 4, turning round rather than jumping across the image) or `Random` (drawn per step; the `1` coordinate keeps that stream clear of the block's duration draw at 0). `pan_glide` is the fraction of a step spent travelling to the new position, `pan_mix` the usual dry/wet as per-channel gain 1−mix+mix·g. Balance law, as the buses use; a mono main bus passes through untouched. `panStateAt()` in PannerEffect.h is shared with the block visual | `pan_`: 8 weights, `mode`, `glide`, `mix` |
+  | Player | plays the sample pool (§4) on `fxme::SlicePlayer`. At block entry: one sound (`play_s1..s8`; `chooseSound`, the lowest of independent exponential waits, so a sound that joins or leaves only affects its own blocks), one marker (`SliceMarkers::draw`), the retrigger duration, and pitch / speed / envelope around their Std. All hits of the block are that slice. A hit ends at the next one, at the slice's end or 32 samples before the block's; attack and release are fractions of that length, over a 1 ms fade-in and a 3 ms fade-out. Retrigger times are kept in fractional samples. A live knob change acts on the current hit, except a new slice, which waits for the next. `snd`/`mark`/`pitch`/`speed` pin the value (no Std). While a visible lane is a Player `getTailLengthSeconds()` is infinite: hosts stop calling effects on silence | `play_`: 8 weights, `s1`..`s8`, `att`, `rel`, `attcurve`, `relcurve`, `pitch` (st), `speed`, each with `std` (`speedstd` in octaves), `mode`, `end`, `gain`, `pass` |
 
 - **Per-effect mix**: every effect has a wet/dry `<fx>_mix` parameter
   (default 1, override key `mix`) — except the ring modulator, whose
@@ -118,7 +119,7 @@ Source/
   Components/
     LaneRackComponent.h       ruler + lane rows (LaneHeader + LockedRubber) + block painter
     BlockGraphics.h           per-effect visuals drawn inside blocks (see §7)
-    EffectPanel.h             generic (lane × type) control panel — 48 pre-built
+    EffectPanel.h             generic (lane × type) control panel, all pre-built
     SamplesPane.h             the sample pool on screen, over the lanes (§7)
     BlockTextPanel.h          override-string TextEditor (red outline on parse error)
   Assets/logo686.png          FX-Mechanics logo (BinaryData)
@@ -240,7 +241,7 @@ none/parse error), `isReEnter`.
 
 ## 4. Parameters & state
 
-- ~630 APVTS parameters, all pre-declared (IDs frozen): 16 globals
+- ~890 APVTS parameters, all pre-declared (IDs frozen): 16 globals
   (incl. `busmode`, `bus<n>_vol/pan`, `config`, `configsync`) + per lane
   `type`, `mute`, `solo`, `busstart` + every effect type's set, ids
   `l<i>_<fx>_<name>`
@@ -271,8 +272,7 @@ none/parse error), `isReEnter`.
   pair can never disagree.
 - **Sample pool** (`SamplePool samplePool`): eight sounds of at most 30 s
   (longer files are cut), with their markers, shared by all lanes and all
-  configs. Nothing plays them yet but the pane's audition; the Player effect
-  (§12) will.
+  configs. The Player effect plays them, and the pane's audition.
   - *State.* One `MangoPool` child living permanently in `apvts.state`, so
     sessions and presets carry it: an `EmbeddedAudio` container (slots "0" to
     "7", `compact` storage) and a `<Sound slot sensitivity markers/>` per
@@ -291,8 +291,8 @@ none/parse error), `isReEnter`.
   - *Engine.* Every edit makes a new `PoolSnapshot`, swapped in under the
     engine lock by `MangoEngine::setSamplePool` and freed by the caller. The
     audio thread never copies a `shared_ptr`. Anything that keeps a pointer to
-    a recording across blocks (the audition, later the Player) must let go of
-    it in `setSamplePool`.
+    a recording across blocks (the audition; the Player, through
+    `EffectBase::setSamplePool`) must let go of it there.
   - *Audition.* `auditionSound (slot, markerId)` plays a slice, or the whole
     sound, on top of the output after the dry/wet. Under FxmeNet it is an
     event, and its position comes back as telemetry (`auditionSlot`,
@@ -576,7 +576,7 @@ and the whole bus system; ConfigPanel's explains the bank; BlockTextPanel's
 explains the override language. New effect types must add a `helpFor` case.
 
 - **Right column**: global knobs + step-size combo / the selected lane's
-  EffectPanel (48 pre-built, visibility-switched; weight mini-knobs) /
+  EffectPanel (all pre-built, visibility-switched; weight mini-knobs) /
   BlockTextPanel (3-line multiline field: Return commits and leaves the
   field, Ctrl/Cmd+Return inserts a newline, focus loss commits too).
 - **Override notice**: `EffectPanel::setBlockOverrides()` names the keys the
@@ -765,6 +765,9 @@ umbrella `FxmeTools/FxmeTools.h` (module v0.0.3):
   The sample pool: import (markers at the bursts, 30 s cut, unreadable
   file), marker edits, session and XML round trips, no second decoding of the
   same audio, audition, and a sound removed while it plays.
+  The Player: bursts of growing level tell which marker a hit came from;
+  retrigger period, `snd`/`mark`/`pitch`/`speed`/`gain`/`pass`, no hit at the
+  block's end, repeatability, and the proportions of the sound draw.
   `MangoRenderTest <path.png>` instead dumps GUI snapshots (editor + gater +
   filter panels; pumps the message loop so the async grid update applies).
 - Verify cycle: `cmake --build build -j && ./build/MangoTests &&
@@ -861,7 +864,8 @@ code — it lists the invariants the release must keep so this stays true.*
 - **DSP in FxmeTools core**: `dsp/OnsetDetector.h` and `synth/SlicePlayer.h`
   (step 1); `synth/SliceMarkers.h`, `WaveformMarkerEditor` and
   `EmbeddedAudio`'s `compact` option (step 2). Pool, state and pane are done
-  (3, see §4 and §7). Then: the effect and its language keys (4), visuals, FxmeNet, factory presets
+  (3, see §4 and §7), and so are the effect and its language keys (4, §1).
+  Then: the slice drawn in the blocks, FxmeNet, factory presets
   and docs (5).
 
 ### 12.1 Feature

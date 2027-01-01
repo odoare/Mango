@@ -12,6 +12,16 @@ here (`.github/changelog-notes.sh`).
 
 ## [Unreleased]
 
+### Added
+
+- **Player**, a twelfth lane effect: it plays your own sounds. Each block draws
+  a sound and one of its markers, then retriggers that slice at a drawn rate,
+  with pitch, speed, an envelope and a Std knob for each. New block keys: `snd`,
+  `mark`, `pitch`, `speed`.
+- **Samples pane**, over the lanes: up to eight sounds of 30 seconds, with
+  markers found at their onsets and edited by hand. The sounds are saved in
+  sessions and presets.
+
 ## [0.2.3] - 2026-12-19
 
 ### Added

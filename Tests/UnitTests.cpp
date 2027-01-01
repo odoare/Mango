@@ -882,6 +882,14 @@ static int testOverrideParser()
     CHECK (w64.has_value() && near (w64->find (OvKey::W64)->value, 1.0f, 1e-7));
     CHECK (! parseOverrides ("w128=1").has_value());
 
+    // The player's keys.
+    auto play = parseOverrides ("snd=2 mark=5 pitch=-12 speed=0.5");
+    CHECK (play.has_value() && play->count == 4);
+    CHECK (near (play->find (OvKey::Snd)->value, 2.0f, 1e-7));
+    CHECK (near (play->find (OvKey::Mark)->value, 5.0f, 1e-7));
+    CHECK (near (play->find (OvKey::Pitch)->value, -12.0f, 1e-7));
+    CHECK (near (play->find (OvKey::Speed)->value, 0.5f, 1e-7));
+
     // More than 8 assignments (the old cap) parse fine.
     auto many = parseOverrides ("dur=1 fb=1 att=1 rel=1 q=1 f0=1 f1=1 bits=1 w4=1 w8=1");
     CHECK (many.has_value() && many->count == 10);

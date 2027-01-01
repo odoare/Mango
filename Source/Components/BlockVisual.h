@@ -20,6 +20,7 @@
 #include "../Dsp/DurationWeights.h"
 #include "../Dsp/EffectTypes.h"
 #include "BlockGraphics.h"
+#include "../Dsp/Effects/PlayerEffect.h"      // its draw indices
 #include "../Dsp/Effects/PannerEffect.h"      // panStateAt: the visual follows the DSP
 #include "../Dsp/Effects/DelayEffect.h"       // kMaxDelaySeconds / kMaxFeedback
 #include "../Dsp/Effects/QuantizerEffect.h"   // kMaxDownFactor
@@ -285,6 +286,26 @@ inline void paintEffectVisual (juce::Graphics& g, juce::Rectangle<float> r,
                                            ovOr (OvKey::Aux2, param ("aux_send2")));
             blockgfx::paintSendEnv (g, r, blockBeats, s, send,
                                     ovOr (OvKey::Pass, param ("aux_pass")), curveColour);
+            break;
+        }
+
+        case EffectType::Player:
+        {
+            // The retrigger grid under the envelope (which the DSP fits to
+            // the slice when that is shorter than a step).
+            const auto lane = (uint64_t) laneIndex, block = (uint64_t) b.id;
+            blockgfx::EnvShape s;
+            s.cycleBeats = s.openBeats = juce::jmax (1.0e-3, ovDurBeats (drawnBeats ("play_")));
+            s.attFrac = gaussianFraction (c.seed, lane, block, PlayerEffect::drawAtt,
+                                          ovOr (OvKey::Att, param ("play_att")), param ("play_attstd"));
+            s.relFrac = gaussianFraction (c.seed, lane, block, PlayerEffect::drawRel,
+                                          ovOr (OvKey::Rel, param ("play_rel")), param ("play_relstd"));
+            normaliseAttackRelease (s.attFrac, s.relFrac);
+            s.attGamma = attackGammaFor (gaussianFraction (c.seed, lane, block, PlayerEffect::drawAttCurve,
+                                          ovOr (OvKey::AttCurve, param ("play_attcurve")), param ("play_attcurvestd")));
+            s.relGamma = releaseGammaFor (gaussianFraction (c.seed, lane, block, PlayerEffect::drawRelCurve,
+                                          ovOr (OvKey::RelCurve, param ("play_relcurve")), param ("play_relcurvestd")));
+            blockgfx::paintEnvCurve (g, r, blockBeats, s, curveColour);
             break;
         }
 

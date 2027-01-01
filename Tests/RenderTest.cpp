@@ -20,6 +20,8 @@
 #include "../Source/PluginProcessor.h"
 #include "../Source/Components/EffectPanel.h"
 #include "../Source/Dsp/Effects/PannerEffect.h"
+#include "../Source/Dsp/Effects/PlayerEffect.h"
+#include <set>
 #include <cstdio>
 #include <cmath>
 
@@ -41,7 +43,7 @@ namespace
     }
 
     /** Renders `seconds` of a 440 Hz sine through the processor. */
-    std::vector<float> render (MangoAudioProcessor& p, double seconds)
+    std::vector<float> render (MangoAudioProcessor& p, double seconds, float level = 1.0f)
     {
         p.prepareToPlay (kSampleRate, kBlockSize);
 
@@ -57,7 +59,7 @@ namespace
         {
             for (int i = 0; i < kBlockSize; ++i)
             {
-                const float s = (float) std::sin (phase);
+                const float s = level * (float) std::sin (phase);
                 phase += inc;
                 buffer.setSample (0, i, s);
                 buffer.setSample (1, i, s);
@@ -1093,15 +1095,17 @@ static void testStateRoundTrip()
 }
 
 //==============================================================================
-/** A mono 16-bit file of short decaying bursts, one every quarter second. */
-static juce::File makeBurstFile (double seconds, const juce::String& name)
+/** A mono 16-bit file of short decaying bursts, one every quarter second:
+    all alike, or `growing`, where burst k (from 1) has the amplitude k / 10. */
+static juce::File makeBurstFile (double seconds, const juce::String& name, bool growing = false)
 {
     const int length = (int) (seconds * kSampleRate);
     juce::AudioBuffer<float> audio (1, length);
     for (int i = 0; i < length; ++i)
     {
         const double t = std::fmod (i / kSampleRate, 0.25);
-        audio.setSample (0, i, (float) (0.7 * std::exp (-t * 40.0)
+        const double level = growing ? 0.1 * (1.0 + std::floor (i / kSampleRate / 0.25)) : 0.7;
+        audio.setSample (0, i, (float) (level * std::exp (-t * 40.0)
                                         * std::sin (2.0 * juce::MathConstants<double>::pi * 900.0 * t)));
     }
 
@@ -1261,6 +1265,197 @@ static void testSamplePool()
     file.deleteFile();
     longFile.deleteFile();
     std::printf ("sample pool: import, markers, state and audition.\n");
+}
+
+//==============================================================================
+/** Lane 0 as a Player of the growing bursts, a marker on each: the level of a
+    hit tells which marker it came from. */
+static bool setUpPlayer (MangoAudioProcessor& p, const juce::File& bursts)
+{
+    setParam (p, "l0_type", (float) (int) mng::EffectType::Player);
+    p.samplePool.importFiles ({ bursts.getFullPathName() }, 0);
+    if (! waitForPool (p.samplePool, 0) || p.samplePool.info (0).recording == nullptr)
+        return false;
+    fxme::SliceMarkers markers (p.samplePool.info (0).recording->audio.getNumSamples());
+    for (int k = 0; k < 8; ++k)
+        markers.add (k * (int) (0.25 * kSampleRate));
+    p.samplePool.setMarkers (0, markers);
+    return markers.size() == 8;
+}
+
+static float peakOf (const std::vector<float>& x, double t0, double t1)
+{
+    float peak = 0.0f;
+    for (auto i = (size_t) (t0 * kSampleRate); i < juce::jmin (x.size(), (size_t) (t1 * kSampleRate)); ++i)
+        peak = juce::jmax (peak, std::abs (x[i]));
+    return peak;
+}
+
+/** Which burst (1 to 8) a peak is; its first full swing comes after the
+    1 ms fade-in, at 1.4 ms. */
+static int burstOf (float peak) { return juce::roundToInt (peak / 0.0946f); }
+
+static void testPlayer()
+{
+    const auto file = makeBurstFile (2.0, "mango_player_test.wav", true);
+
+    // Without a sound the lane is transparent, bit for bit.
+    {
+        MangoAudioProcessor empty, reference;
+        setParam (empty, "l0_type", (float) (int) mng::EffectType::Player);
+        addFullBlock (empty, 0);
+        CHECK (render (empty, 1.0) == render (reference, 1.0));
+        CHECK (std::isinf (empty.getTailLengthSeconds()));       // hosts must keep calling it
+        CHECK (! std::isinf (reference.getTailLengthSeconds()));
+    }
+
+    // One slice, retriggered every quarter (0.5 s), the same each time.
+    {
+        MangoAudioProcessor p;
+        CHECK (setUpPlayer (p, file));
+        const int id = addFullBlock (p, 0);
+        const auto out = render (p, 2.0, 0.0f);
+        CHECK (peakOf (out, 0.0, 0.1) > 0.05f);
+        CHECK (peakOf (out, 0.3, 0.5) < 1.0e-4f);                // the slice is 0.25 s long
+        float difference = 0.0f;
+        for (size_t i = 0; i < 24000; ++i)
+            difference = juce::jmax (difference, std::abs (out[i] - out[i + 24000]));
+        CHECK (difference < 1.0e-6f);
+
+        // The slice asked for, and none past the last marker.
+        for (int k : { 1, 3, 8 })
+        {
+            CHECK (p.setBlockContent (0, id, "snd=1 mark=" + juce::String (k)));
+            CHECK (burstOf (peakOf (render (p, 0.5, 0.0f), 0.0, 0.4)) == k);
+        }
+        CHECK (p.setBlockContent (0, id, "mark=99"));
+        CHECK (burstOf (peakOf (render (p, 0.5, 0.0f), 0.0, 0.4)) == 8);
+        CHECK (p.setBlockContent (0, id, "snd=2"));              // an empty slot
+        CHECK (peakOf (render (p, 0.5, 0.0f), 0.0, 0.5) == 0.0f);
+
+        // Gain, and an attack over the whole hit, which hides the burst.
+        CHECK (p.setBlockContent (0, id, "mark=8 gain=-20"));
+        CHECK (burstOf (10.0f * peakOf (render (p, 0.5, 0.0f), 0.0, 0.4)) == 8);
+        CHECK (p.setBlockContent (0, id, "mark=8 att=1 rel=0"));
+        CHECK (peakOf (render (p, 0.5, 0.0f), 0.0, 0.4) < 0.1f);
+
+        // An octave up: twice the zero crossings, the same slice.
+        auto crossings = [&] (const char* text)
+        {
+            CHECK (p.setBlockContent (0, id, text));
+            const auto x = render (p, 0.1, 0.0f);
+            int n = 0;
+            for (size_t i = 1; i < 480; ++i)
+                n += (x[i] >= 0.0f) != (x[i - 1] >= 0.0f) ? 1 : 0;
+            return n;
+        };
+        const int plain = crossings ("mark=8"), octave = crossings ("mark=8 pitch=12");
+        CHECK (plain >= 16 && plain <= 20);
+        CHECK (octave >= 2 * plain - 3 && octave <= 2 * plain + 3);
+
+        // Twice as fast, to the end of the sound: 2 s last 1 s.
+        setParam (p, "l0_play_end", 1.0f);
+        CHECK (p.setBlockContent (0, id, "mark=1 speed=2 dur=1"));
+        const auto fast = render (p, 2.0, 0.0f);
+        CHECK (peakOf (fast, 0.85, 0.95) > 0.2f);
+        CHECK (peakOf (fast, 1.05, 1.95) < 1.0e-4f);
+    }
+
+    // Added to the input or in its place, and nothing past the block.
+    {
+        MangoAudioProcessor p;
+        CHECK (setUpPlayer (p, file));
+        int id = -1;
+        {
+            const juce::ScopedLock sl (p.engine.lock());
+            id = p.engine.sequencerFor (0).addBlock (0, 4);      // 0.5 s
+        }
+        CHECK (p.setBlockContent (0, id, "mark=8 dur=0.125"));
+        const auto silent = render (p, 1.0, 0.0f);
+        CHECK (burstOf (peakOf (silent, 0.25, 0.45)) == 8);      // the second hit
+        CHECK (peakOf (silent, 0.5, 1.0) == 0.0f);               // no third one
+
+        CHECK (p.setBlockContent (0, id, "mark=8 dur=1"));
+        const auto added = render (p, 1.0);
+        CHECK (std::abs (rmsOf (added, 0.3, 0.45) - 0.707f) < 0.01f);
+        CHECK (p.setBlockContent (0, id, "mark=8 dur=1 pass=0"));
+        const auto replaced = render (p, 1.0);
+        CHECK (peakOf (replaced, 0.3, 0.45) < 1.0e-4f);
+        CHECK (burstOf (peakOf (replaced, 0.004, 0.2)) >= 7);
+        CHECK (std::abs (rmsOf (replaced, 0.55, 0.95) - 0.707f) < 0.01f);
+    }
+
+    // Each block draws its marker; the seed decides, and nothing else.
+    {
+        MangoAudioProcessor p;
+        CHECK (setUpPlayer (p, file));
+        {
+            const juce::ScopedLock sl (p.engine.lock());
+            for (int b = 0; b < 8; ++b)
+                p.engine.sequencerFor (0).addBlock (2 * b, 2);   // 0.25 s each
+        }
+        auto drawn = [&] (float seed)
+        {
+            setParam (p, "seed", seed);
+            const auto out = render (p, 2.0, 0.0f);
+            std::vector<int> bursts;
+            for (int b = 0; b < 8; ++b)
+                bursts.push_back (burstOf (peakOf (out, 0.25 * b + 0.001, 0.25 * b + 0.2)));
+            return bursts;
+        };
+        const auto a = drawn (3.0f), again = drawn (3.0f), other = drawn (4.0f);
+        CHECK (a == again);
+        CHECK (a != other);
+        CHECK (std::set<int> (a.begin(), a.end()).size() >= 3);
+
+        // The sound leaves in the middle of a hit: silence, and no crash.
+        p.prepareToPlay (kSampleRate, kBlockSize);
+        juce::AudioBuffer<float> buffer (2, kBlockSize);
+        juce::MidiBuffer midi;
+        buffer.clear();
+        p.processBlock (buffer, midi);
+        CHECK (buffer.getMagnitude (0, kBlockSize) > 0.01f);
+        p.samplePool.remove (0);
+        for (int i = 0; i < 40; ++i)
+        {
+            buffer.clear();
+            p.processBlock (buffer, midi);
+            CHECK (buffer.getMagnitude (0, kBlockSize) == 0.0f);
+        }
+    }
+
+    // Sounds are drawn in proportion to their weights, empty slots never;
+    // a sound that joins takes blocks over but does not reshuffle the others.
+    {
+        mng::PoolSnapshot pool;
+        const auto recording = std::make_shared<const mng::PoolRecording>();
+        pool.sounds[1].recording = pool.sounds[4].recording = recording;
+        std::array<float, (size_t) mng::numPoolSlots> soundWeights {};
+        soundWeights.fill (1.0f);
+        soundWeights[4] = 0.25f;
+
+        const int numBlocks = 8000;
+        int count1 = 0, reshuffled = 0;
+        bool onlyLoaded = true;
+        auto larger = pool;
+        larger.sounds[6].recording = recording;
+        for (int b = 0; b < numBlocks; ++b)
+        {
+            const int s = mng::PlayerEffect::chooseSound (pool, soundWeights, 1, 0, b);
+            const int t = mng::PlayerEffect::chooseSound (larger, soundWeights, 1, 0, b);
+            onlyLoaded = onlyLoaded && (s == 1 || s == 4);
+            count1 += s == 1 ? 1 : 0;
+            reshuffled += t != 6 && t != s ? 1 : 0;
+        }
+        CHECK (onlyLoaded);
+        CHECK (std::abs (count1 / (double) numBlocks - 0.8) < 0.02);
+        CHECK (reshuffled == 0);
+        soundWeights.fill (0.0f);
+        CHECK (mng::PlayerEffect::chooseSound (pool, soundWeights, 1, 0, 0) == -1);
+    }
+
+    file.deleteFile();
+    std::printf ("player: slices, retriggers, draws, pitch and speed, add and replace.\n");
 }
 
 //==============================================================================
@@ -1605,10 +1800,11 @@ static void dumpEditorSnapshot (const juce::String& path)
         writePng (*withSamples, base.getSiblingFile (base.getFileNameWithoutExtension() + "_samples.png"));
     }
 
-    // The two most complex effect panels, standalone.
+    // The most complex effect panels, standalone.
     fxme::FxmeLookAndFeel lnf;
     for (auto [type, name] : { std::pair { mng::EffectType::Gater, "gater" },
-                               std::pair { mng::EffectType::FilterEnv, "filter" } })
+                               std::pair { mng::EffectType::FilterEnv, "filter" },
+                               std::pair { mng::EffectType::Player, "player" } })
     {
         mng::EffectPanel panel (p.apvts, 0, type, mng::theme::busColour (0));
         panel.setLookAndFeel (&lnf);
@@ -1648,6 +1844,7 @@ int main (int argc, char* argv[])
     testConfigBank();
     testStateRoundTrip();
     testSamplePool();
+    testPlayer();
     testHostSync();
     testLiveWeightChange();
     testGateCurves();

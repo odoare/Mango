@@ -11,6 +11,7 @@
 #include "ParamIDs.h"
 #include <cstring>
 #include <functional>
+#include <limits>
 #include <string>
 
 using namespace mng;
@@ -131,7 +132,12 @@ const juce::String MangoAudioProcessor::getName() const   { return JucePlugin_Na
 bool MangoAudioProcessor::acceptsMidi() const              { return true; }
 bool MangoAudioProcessor::producesMidi() const             { return false; }
 bool MangoAudioProcessor::isMidiEffect() const             { return false; }
-double MangoAudioProcessor::getTailLengthSeconds() const   { return 0.1; }
+double MangoAudioProcessor::getTailLengthSeconds() const
+{
+    // Hosts stop calling an effect whose input is silent once its tail is
+    // over; a Player lane plays on silence.
+    return engine.hasPlayer() ? std::numeric_limits<double>::infinity() : 0.1;
+}
 
 int MangoAudioProcessor::getNumPrograms()                  { return 1; }
 int MangoAudioProcessor::getCurrentProgram()               { return 0; }

@@ -139,7 +139,8 @@ keep sequencing silently, so bringing one back drops you straight back in step.
 
 Every effect has a wet/dry **mix** knob (override key `mix`; at 0 the lane is
 transparent), except the ring modulator, whose **amount** plays that role,
-and the aux send, whose **passthrough** does. For the delay, mix scales the
+the aux send, whose **passthrough** does, and the player, which has a gain and
+a passthrough. For the delay, mix scales the
 added repeats rather than crossfading.
 
 | Effect  | What it does | Lane parameters |
@@ -155,16 +156,17 @@ added repeats rather than crossfading.
 | Freeze  | Spectral freeze (FFT): captures ~43 ms at block start (passed through while recording), then sustains its spectrum as a static, non-periodic wash. A rhythmic **retrigger** (drawn like the other rates, default straight 1/4) re-captures from the live sound on that grid, seamlessly, so it tracks a changing input in time; a block no longer than one step is a single capture. Width sets how similar L and R are (1 = fully decorrelated/wide, 0 = mono; equal-power, so the level stays constant) | mix, width, retrigger probabilities |
 | Aux     | Rhythmic aux send: the gater's envelope, but it *routes* rather than cuts: while the gate is open the shaped signal is added to the two aux outputs at their send levels, and the main path passes at a constant passthrough level (1 = transparent, a send on top; 0 = the block leaves the main chain entirely). Needs the aux outputs enabled in the host | aux 1 / aux 2 send, passthrough, attack/release lengths + curves, duration probabilities |
 | Pan     | Rhythmic panner: the gater's clock, but each step lands on one of three positions (hard left, centre, hard right) cycling rightwards (`->`), leftwards (`<-`), back and forth (`<->`, which turns round at the edges instead of jumping), or drawn per step from the seed. Glide sets how much of a step is spent travelling to the new position (0 clicks) | mode, glide, mix, duration probabilities |
+| Player  | Plays your own sounds (see *Samples* below). Each block draws one sound and one of its markers, then retriggers that slice at a drawn rate until it ends. Pitch and speed are independent in Stretch mode and tied together in Tape mode. The result is added to the lane's input; at passthrough 0 it replaces it | sound probabilities, duration probabilities, pitch (±24 semitones), speed (÷4 to ×4), attack/release lengths + curves, a Std for each of these, mode, slice end, gain, passthrough |
 
 **Duration probabilities** (gate rate, grain length, filter ramp, ring glide,
-reverse slice, aux send rate, pan step, freeze retrigger): rather than a fixed rate you weight
+reverse slice, aux send rate, pan step, freeze retrigger, player retrigger): rather than a fixed rate you weight
 1/4, 1/8, 1/16, 1/32, 1/64 and straight / triplet / dotted; the actual duration is
 drawn from those weights (e.g. with P(1/4)=1, P(1/8)=0.5, P(1/16)=0.1 the
 chance of an uncut quarter is 1/1.6). The draw depends only on the seed, the
 lane and the block, so the block picture always shows exactly what you'll hear.
 
-**Attack / release** (gater open phase; each grain repetition, never the
-whole block): lengths are fractions (0–1) of the shaped duration, so they
+**Attack / release** (gater open phase; each grain repetition or player hit,
+never the whole block): lengths are fractions (0–1) of the shaped duration, so they
 scale with the rate. If they sum past 1 they share the duration proportionally
 (att=1, rel=0.5 acts as 2/3 + 1/3, a triangle with no sustain). The curve
 knobs bend the edges: 0 slow, 0.5 straight, 1 very fast (a fast release ≈ an
@@ -195,6 +197,23 @@ bus with nothing sounding passes its input through, so several idle buses
 side by side sum to more than unity (the usual parallel-rack behaviour); turn
 an unused bus's volume down, or use the global dry/wet, to balance it.
 
+## Samples
+
+The **Samples** button opens a pane over the lanes, for the sounds the Player
+effect plays: up to eight, of at most 30 seconds each (longer files are cut).
+Load WAV, AIFF, FLAC, Ogg or MP3 files with the button or drop them in: on a
+slot to replace its sound, anywhere else to fill free slots.
+
+Markers are the places a sound can be played from. They are put on the onsets
+when a sound is loaded, and *Sensitivity* decides how weak an onset may be.
+Double-click to add a marker, drag to move it, alt-click to remove it, click to
+hear its slice. Those you place or move yourself (red) are never touched by the
+detection.
+
+The sounds are stored without loss inside the session and inside presets, so
+the original files are not needed afterwards. The pane shows how much they
+add. Loading a preset replaces all the sounds with the preset's.
+
 ## Per-block override language
 
 *Full reference, printable:* [doc/minilanguage.md](doc/minilanguage.md)
@@ -217,7 +236,7 @@ v0=a v1=u               formant glide from A to U
   eighth) resolved against the host tempo; any expression with `mididur` is a
   time in seconds (`mididur`, `mididur*2`, `mididur/4`, `3*mididur`).
 - Other keys are in the parameter's native unit:
-  `fb damp porta att rel attcurve relcurve q f0 f1 v0 v1 bits down drive bias sag gain mix width model mode fade amp aux1 aux2 pass glide`
+  `fb damp porta att rel attcurve relcurve q f0 f1 v0 v1 bits down drive bias sag gain mix width model mode fade amp aux1 aux2 pass glide snd mark pitch speed`
   and the duration probability weights `w4 w8 w16 w32 w64 wstr wtrip wdot`
   (each effect reads the keys it understands).
 - **`mididur`** is 1/f of the last MIDI note-on the plugin received, sampled when

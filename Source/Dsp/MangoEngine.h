@@ -237,6 +237,17 @@ public:
         the previous one is freed here, outside the lock. */
     void setSamplePool (std::shared_ptr<const PoolSnapshot> next);
 
+    /** A visible lane makes sound of its own: silence at the input does not
+        mean silence at the output. Any thread. */
+    bool hasPlayer() const noexcept
+    {
+        for (int row = 0, n = visibleLaneCount(); row < numLanes; ++row)
+            if (const auto& lane = lanes[(size_t) order[(size_t) row]];
+                row < n && lane.typeParam != nullptr && (int) lane.typeParam->load() == (int) EffectType::Player)
+                return true;
+        return false;
+    }
+
     /** Plays one slice of a sound over the output, as the Samples pane does
         on a click: from marker `markerId` to the next one, or the whole
         sound. Any thread; the last request wins. */
